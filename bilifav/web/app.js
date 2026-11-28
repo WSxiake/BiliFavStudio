@@ -7,6 +7,36 @@
 
   const TOKEN = window.__TOKEN__ || '';
   const PREFS = { folder_order: null, shortcuts: {}, misc: {}, ui: {} };
+  // Some Edge profiles deny even reading window.localStorage. Keep an in-memory
+  // cache in that case; prefs.json remains the durable store via queueUiSave.
+  const localStorage = (() => {
+    let nativeStore = null;
+    try { nativeStore = window.localStorage; } catch (_) {}
+    const memory = new Map();
+    const keys = () => {
+      const result = new Set(memory.keys());
+      try { if (nativeStore) for (let i = 0; i < nativeStore.length; i++) result.add(nativeStore.key(i)); } catch (_) {}
+      return [...result];
+    };
+    return {
+      get length() { return keys().length; },
+      key(i) { return keys()[i] ?? null; },
+      getItem(key) {
+        key = String(key);
+        if (memory.has(key)) return memory.get(key);
+        try { return nativeStore ? nativeStore.getItem(key) : null; } catch (_) { return null; }
+      },
+      setItem(key, value) {
+        key = String(key); value = String(value);
+        memory.set(key, value);
+        try { if (nativeStore) nativeStore.setItem(key, value); } catch (_) {}
+      },
+      removeItem(key) {
+        key = String(key); memory.delete(key);
+        try { if (nativeStore) nativeStore.removeItem(key); } catch (_) {}
+      },
+    };
+  })();
   // 与当前脚本同目录，兼容正式 /static/ 服务和直接打开的静态预览页。
   const READING_IMAGE = new URL('reading.webp', document.currentScript.src).href;
   const APP_ASSET_URL = document.currentScript.src;
