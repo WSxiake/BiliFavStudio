@@ -1135,6 +1135,56 @@
   let addPane = 'paste';
   let addSearchRows = [];
   const addSearch = { kw: '', page: 0, hasMore: false, busy: false };
+  let importRead = null;
+  async function readImportSource(kind) {
+    if (importRead) { toast('正在读取，请先等待或停止', 'warn'); return; }
+    const box = $('#add-import-result'), folderId = currentFolderId();
+    const uid = ($('#add-up-uid')?.value || '').trim();
+    if (kind === 'up' && !/^\d+$/.test(uid)) { toast('请输入 UP 主的数字 UID', 'warn'); return; }
+    if (!box) return;
+    const job = importRead = {cancel:false, rows:[], folderId};
+    box.innerHTML = '<div class="hint" id="add-import-progress">正在读取…</div><button class="tbtn" id="add-import-stop">停止读取</button>';
+    try {
+      let page = 1, expected = null, more = true;
+      const seen = new Set();
+      while (more && !job.cancel) {
+        const data = await api(kind === 'up' ? `/api/import/sources?kind=up&mid=${uid}&page=${page}` : '/api/import/sources?kind=later');
+        if (job.cancel || currentFolderId() !== folderId || $('#add-import-result') !== box) return;
+        if (expected === null) expected = data.total;
+        else if (expected !== data.total) throw new Error('读取期间投稿数量发生变化，请重新读取');
+        for (const item of data.items || []) {
+          if (seen.has(item.key)) throw new Error('读取时发现重复条目，投稿列表可能正在变化，请重新读取');
+          seen.add(item.key); job.rows.push(item);
+        }
+        const progress = $('#add-import-progress');
+        if (progress) progress.textContent = `已读取 ${job.rows.length} / ${expected} 条`;
+        if (kind === 'later') { job.skipped = data.skipped || 0; more = false; }
+        else {
+          more = !!data.has_more;
+          if (more && !(data.items || []).length) throw new Error('投稿列表提前结束，请稍后重试');
+          if (++page > 500 && more) throw new Error('投稿页数超过读取上限');
+        }
+      }
+      if (job.cancel || $('#add-import-result') !== box) return;
+      if (kind === 'up' && job.rows.length !== expected) throw new Error('投稿数量与返回列表不一致，请重新读取');
+      if (!job.rows.length) { box.innerHTML = '<div class="hint">没有可导入的视频。</div>'; return; }
+      box.innerHTML = `<p class="hint">读取到 ${job.rows.length} 条${job.skipped ? `，${job.skipped} 条信息不完整已跳过` : ''}${kind === 'later' && job.rows.length + (job.skipped || 0) !== expected ? `；B 站显示共 ${expected} 条，本次列表可能不完整` : ''}${kind === 'up' ? '；投稿列表读取期间可能发生变化，请核对' : ''}。只会加入当前本地清单，提交改动后才收藏到 B 站。</p>` +
+        `<div class="add-results">${job.rows.map(v => `<label class="add-import-item"><input type="checkbox" data-import-key="${esc(v.key)}" checked> <span>${esc(v.title || '(无标题)')} · ${fmtDuration(v.duration)}</span></label>`).join('')}</div>` +
+        '<div class="dt-parts-actions"><button class="tbtn" id="add-import-toggle">全选 / 全不选</button><button class="tbtn primary" id="add-import-apply">加入勾选的视频</button></div>';
+      $('#add-import-toggle').onclick = () => {
+        const inputs = [...box.querySelectorAll('[data-import-key]')], checked = inputs.some(x => !x.checked);
+        inputs.forEach(x => { x.checked = checked; });
+      };
+      $('#add-import-apply').onclick = () => {
+        if (currentFolderId() !== folderId || sortWriteBusy() || S.sort.loading) { toast('收藏夹已切换或正在处理任务，请重新打开', 'warn'); return; }
+        const selected = new Set([...box.querySelectorAll('[data-import-key]:checked')].map(x => x.dataset.importKey));
+        const count = addVideosToList(job.rows.filter(x => selected.has(x.key)), !S.sort.editing);
+        toast(`已加入 ${count} 条到本地清单；提交后才会写入 B 站`, count ? 'ok' : 'warn', 6000);
+      };
+    } catch (err) {
+      if ($('#add-import-result') === box) box.innerHTML = `<div class="alert err">${esc(err.message)}。没有导入任何视频。</div>`;
+    } finally { if (importRead === job) importRead = null; }
+  }
 
   /** more=false 是新的一次搜索（从头），true 是接着往后翻 */
   async function doAddSearch(more) {
@@ -1210,15 +1260,20 @@
       $$('#add-tabs .add-tab').forEach((el) => el.classList.toggle('on', el === tab));
       const panePaste = $('#add-pane-paste');
       const paneSearch = $('#add-pane-search');
+      const paneImport = $('#add-pane-import');
       if (panePaste) panePaste.classList.toggle('hidden', addPane !== 'paste');
       if (paneSearch) paneSearch.classList.toggle('hidden', addPane !== 'search');
+      if (paneImport) paneImport.classList.toggle('hidden', addPane !== 'import');
       const ok = $('#modal-ok');
-      if (ok) ok.textContent = addPane === 'search' ? '知道了' : '查一下';
+      if (ok) ok.textContent = addPane === 'paste' ? '查一下' : '知道了';
       if (addPane === 'search') setTimeout(() => $('#add-search-input')?.focus(), 60);
       return;
     }
     if (t.closest('#add-search-btn')) { doAddSearch(false); return; }
     if (t.closest('#add-more')) { doAddSearch(true); return; }
+    if (t.closest('#add-import-up')) { readImportSource('up'); return; }
+    if (t.closest('#add-import-later')) { readImportSource('later'); return; }
+    if (t.closest('#add-import-stop')) { if (importRead) importRead.cancel = true; $('#add-import-result').innerHTML = '<div class="hint">已停止，未导入。</div>'; return; }
     const hit = t.closest('#add-search-result [data-add-v]');
     if (hit) {
       const v = addSearchRows.find((x) => x.key === hit.dataset.addV);
@@ -1258,6 +1313,7 @@
         <div class="add-tabs" id="add-tabs">
           <button class="add-tab on" data-add-tab="paste">贴链接 / BV 号</button>
           <button class="add-tab" data-add-tab="search">搜标题</button>
+          <button class="add-tab" data-add-tab="import">UP 投稿 / 稍后再看</button>
         </div>
         <div id="add-pane-paste">
           <div class="field">
@@ -1276,10 +1332,16 @@ av12345"></textarea>
             </button>
           </div>
           <div id="add-search-result"></div>
+        </div>
+        <div id="add-pane-import" class="hidden">
+          <div class="inp-row"><input class="inp" id="add-up-uid" placeholder="输入 UP 主的数字 UID"><button class="tbtn" id="add-import-up">读取全部投稿</button></div>
+          <p class="hint">逐页读取，数量多时需要等待；遇到风控会停止。</p>
+          <button class="tbtn" id="add-import-later">读取我的稍后再看</button>
+          <div id="add-import-result"></div>
         </div>`,
       okText: '查一下',
       collect: () => {
-        if (addPane === 'search') return 'search';   // 搜索是点一条加一条，确定就是关窗
+        if (addPane !== 'paste') { if (importRead) importRead.cancel = true; return 'search'; }
         const text = ($('#add-video-input')?.value || '').trim();
         if (!text) { toast('先贴点东西进来呀', 'warn'); return false; }
         return text;
@@ -1674,7 +1736,7 @@ av12345"></textarea>
     pageLock: focusStep('sort', '#boxpanel-grid [data-lockpage]', '限制向这一页放入视频', '锁定后，向这一页拖入或发送视频前需先解锁。它不是冻结整页：全局排序、前面页面的增删仍可能改变本页内容。', { panel: 'pages' }),
     drag: focusStep('sort', '#sort-list .card', '拖动卡片调整顺序', '整理模式下可以拖动这类卡片，根据落点提示换位置。可先关闭说明再练习拖动。', { requiresEdit: true }),
     sortChips: focusStep('sort', '#sort-chips', '按一个维度排序', '这些按钮按对应维度排序。同一维度依次为升序、降序、还原到点击前的顺序。', { requiresEdit: true }),
-    add: focusStep('sort', '#sort-add', '添加视频', '输入 BV 号、av 号或链接，也可切到「搜标题」。新增先留在本地清单，提交后才收藏到 B 站。', { requiresEdit: true }),
+    add: focusStep('sort', '#sort-add', '添加视频', '可输入链接、搜索标题，也能读取 UP 投稿或稍后再看并勾选导入。新增先留在本地清单，提交后才收藏到 B 站。', { requiresEdit: true }),
     import: focusStep('sort', '#sort-import', '从文件导入视频', '选择 CSV、TXT 或 MD 文件，按文件中的编号和链接顺序添加，已有视频会跳过。不会重排已有视频或恢复标签；新增仍需提交。', { requiresEdit: true }),
     clipboardCopy: focusStep('sort', '#ctx-menu [data-clip-copy]', '复制视频条目', '复制软件内的视频条目，方便换位置或跨收藏夹粘贴；多选后会复制选中的整批。这和「复制视频链接」不同。', { panel: 'cardMenu' }),
     clipboardPaste: focusStep('sort', '#ctx-menu [data-clip-paste]', '选择粘贴位置', '用「粘贴到此卡前 / 后」选择右键卡片的哪一侧。同夹粘贴只移动、不重复新增；跨夹粘贴先留作待新增，仍需提交。', { panel: 'cardMenu', include: '#ctx-menu [data-clip-paste-after]', requiresEdit: true, needsClip: true }),

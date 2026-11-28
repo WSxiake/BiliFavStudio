@@ -333,6 +333,8 @@ class BiliClient:
             return self._wbi_keys
         try:
             data = self._request("GET", f"{API_BASE}/x/web-interface/nav", retries=1)
+        except RiskControlError:
+            raise
         except BiliError:
             return None
         nav = data or {}

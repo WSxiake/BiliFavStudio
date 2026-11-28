@@ -630,6 +630,52 @@ def api_video_parts(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, An
         return {"ok": False, "error": friendly_error(exc)}
 
 
+def api_import_sources(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
+    """Read one page of UP submissions or the watch-later list; never writes online."""
+    if require_login():
+        return need_login_payload()
+    kind = str(query.get("kind") or "")
+    try:
+        if kind == "up":
+            mid, page = int(query.get("mid") or 0), int(query.get("page") or 1)
+            if mid <= 0 or page < 1 or page > 500:
+                return {"ok": False, "error": "UID 或页数不正确"}
+            data = CTX.client._request("GET", "https://api.bilibili.com/x/space/wbi/arc/search",
+                params={"mid": mid, "pn": page, "ps": 30, "order": "pubdate"}, signed=True, retries=0)
+            rows = (data.get("list") or {}).get("vlist") if isinstance(data, dict) else None
+            meta = data.get("page") if isinstance(data, dict) else None
+            if not isinstance(rows, list) or not isinstance(meta, dict) or "count" not in meta:
+                return {"ok": False, "error": "B 站未返回完整投稿列表，请稍后重试"}
+            total = int(meta["count"])
+            out = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    return {"ok": False, "error": "投稿列表数据不完整，已停止读取"}
+                aid = int(row.get("aid") or 0)
+                if not aid or not row.get("bvid"):
+                    return {"ok": False, "error": "投稿列表数据不完整，已停止读取"}
+                out.append(_video_brief({"aid": aid, "bvid": row["bvid"], "title": row.get("title"),
+                    "owner": {"name": row.get("author"), "mid": mid}, "pic": row.get("pic"),
+                    "duration": _duration_seconds(row.get("length")), "pubdate": row.get("created"),
+                    "stat": {"view": int(row.get("play")) if str(row.get("play") or "").isdigit() else 0}}))
+            return {"ok": True, "items": out, "total": total, "page": page, "has_more": page * 30 < total}
+        if kind == "later":
+            data = CTX.client._request("GET", "https://api.bilibili.com/x/v2/history/toview", retries=0)
+            rows = data.get("list") if isinstance(data, dict) else None
+            if not isinstance(rows, list):
+                return {"ok": False, "error": "B 站未返回稍后再看列表"}
+            out, skipped = [], 0
+            for row in rows:
+                if not isinstance(row, dict) or not row.get("aid") or not row.get("bvid"):
+                    skipped += 1
+                    continue
+                out.append(_video_brief(row))
+            return {"ok": True, "items": out, "total": int(data.get("count") or len(rows)), "skipped": skipped}
+        return {"ok": False, "error": "不支持的来源"}
+    except Exception as exc:
+        return {"ok": False, "error": friendly_error(exc)}
+
+
 def api_video_tags(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
     """某个视频在 B 站上的标签（详情面板、以及「按站内标签自动打标签」用）。"""
     bvid = str(body.get("bvid") or query.get("bvid") or "").strip()
@@ -2377,6 +2423,7 @@ ROUTES: Dict[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = 
     "/api/video/tags": api_video_tags,
     "/api/video/info": api_video_info,
     "/api/video/parts": api_video_parts,
+    "/api/import/sources": api_import_sources,
     "/api/copy/start": api_copy_start,
     "/api/sort/apply": api_sort_apply,
     "/api/sort/rollback": api_sort_rollback,
@@ -2395,7 +2442,7 @@ GET_ONLY = {"/api/account", "/api/login/qr", "/api/login/qr/poll", "/api/folder/
             "/api/folder/cache",
             "/api/folders/mine", "/api/task/status", "/api/health", "/api/tasks",
             "/api/up/search", "/api/up/folders", "/api/video/search", "/api/video/tags",
-            "/api/video/info", "/api/video/parts", "/api/draft/load", "/api/prefs",
+            "/api/video/info", "/api/video/parts", "/api/import/sources", "/api/draft/load", "/api/prefs",
             "/api/sort/strategies", "/api/system/theme"}
 
 

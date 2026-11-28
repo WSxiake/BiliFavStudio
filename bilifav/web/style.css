@@ -4436,6 +4436,8 @@ body.sort-editing .titlebar .section-help { color: var(--active-fg); }
 .dt-parts-list label { display: flex; align-items: flex-start; gap: 6px; line-height: 1.5; overflow-wrap: anywhere; }
 .dt-parts-list input { flex: none; margin-top: 3px; }
 .dt-parts-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.add-import-item { display: flex; align-items: flex-start; gap: 7px; padding: 6px; line-height: 1.4; }
+.add-import-item input { flex: none; margin-top: 3px; }
 /*
   「全部」原本想用 sticky 吸在左边，试了不行 —— 这个结构下
   （.tabs 是 flex、里面还套了一层 .tag-tabs）sticky 不生效，
