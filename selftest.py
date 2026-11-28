@@ -601,14 +601,10 @@ def test_sort_add_failure_tolerated():
     applier = SortApplier(client, events.append, batch_size=50)
     result = applier.run(3600, original, target, [], additions)
 
-    assert result["ok"] is True, result
-    got = client.keys()
-    assert got[0] == "900:2", f"能加进来的那条应该排到最前面，实际 {got}"
-    assert "901:2" not in got, "加失败的那条不该出现在线上"
-    assert result.get("notes"), "应该给出提示说明有东西被排除了"
-
-    print("  [OK] 有一条加不进去时，其余改动照常完成，并给出提示")
-    print(f"       提示：{result['notes'][0]}")
+    assert result["ok"] is False and result["reason"] == "uncertain", result
+    assert "901:2" not in client.keys(), "加失败的条目不应出现在线上"
+    assert not client.sort_calls, "部分添加失败后不能继续排序"
+    print("  [OK] 部分添加失败后停止排序并提示核对")
 
 
 def main() -> int:

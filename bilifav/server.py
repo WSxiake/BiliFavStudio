@@ -1305,6 +1305,10 @@ def _draft_path(media_id: int) -> Path:
     return draft_dir() / f"fav{int(media_id)}.json"
 
 
+def _sort_pending_path(media_id: int) -> Path:
+    return draft_dir() / f"fav{int(media_id)}-待核对.json"
+
+
 def api_draft_save(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
     """把整理页还没提交的改动存下来 —— 免得误关窗口半小时白拖。"""
     media_id = int(body.get("media_id") or 0)
@@ -1351,6 +1355,41 @@ def api_draft_clear(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, An
         _draft_path(media_id).unlink()
     except OSError:
         pass
+    return {"ok": True}
+
+
+def api_draft_archive(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
+    """Preserve a conflicting draft before allowing a new one to be saved."""
+    media_id = int(body.get("media_id") or 0)
+    if not media_id:
+        return {"ok": False, "error": "缺少 media_id"}
+    source = _draft_path(media_id)
+    try:
+        content = source.read_bytes()
+        target = source.with_name(f"fav{media_id}-保留-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(4)}.json")
+        with target.open("xb") as output:
+            output.write(content)
+        return {"ok": True, "path": str(target)}
+    except OSError as exc:
+        return {"ok": False, "error": f"无法备份旧草稿：{exc}"}
+
+
+def api_sort_resolve(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
+    if require_login():
+        return need_login_payload()
+    media_id = int(body.get("media_id") or 0)
+    if not media_id or body.get("confirmed") is not True:
+        return {"ok": False, "error": "请先核对线上内容"}
+    _, error = _my_folder_or_error(media_id)
+    if error:
+        return error
+    if HUB.snapshot(0).get("busy"):
+        return {"ok": False, "error": "任务还在运行，请稍后再核对"}
+    try:
+        _sort_pending_path(media_id).unlink(missing_ok=True)
+    except OSError as exc:
+        return {"ok": False, "error": f"无法解除待核对状态：{exc}"}
+    clear_folder_cache(media_id)
     return {"ok": True}
 
 
@@ -1855,8 +1894,18 @@ def api_sort_apply(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any
 
     if not media_id:
         return {"ok": False, "error": "缺少收藏夹 ID"}
+    if _sort_pending_path(media_id).exists():
+        return {"ok": False, "reason": "pending_review", "error": "上次整理结果尚未核对，请先导出本地清单并检查 B 站实际内容。"}
     if not target and not deletions:
         return {"ok": False, "error": "没有要提交的改动呀"}
+    addition_keys = [str(a.get("key") or "") for a in additions]
+    if (len(set(original)) != len(original) or len(set(target)) != len(target)
+            or len(set(deletions)) != len(deletions) or len(set(addition_keys)) != len(addition_keys)
+            or any(not k for k in original + target + deletions + addition_keys)
+            or not set(deletions).issubset(original)
+            or set(addition_keys).intersection(original)
+            or set(target) != (set(original) - set(deletions)) | set(addition_keys)):
+        return {"ok": False, "error": "整理清单不完整或有重复，请保留草稿并重新核对。"}
     # 纯排序必须给原始顺序（增量操作得靠它算）；
     # 有增删的话不用给，服务端会重新读一遍真实顺序。
     if not (deletions or additions) and not original:
@@ -1890,17 +1939,56 @@ def api_sort_apply(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any
             parts.append(f"移动 {planned_ops} 次")
         hub.log(f"开始处理「{folder['title']}」：" + ("、".join(parts) or "没有改动"))
         hub.update_extra(folder=folder)
-        if body.get("baseline_cached"):
-            hub.log("先核对缓存基线，确认后才执行写入…")
-            with CTX.client.faster(0.25, jitter=0.05):
-                raw = CTX.client.fav_resource_all(media_id)
-            live_items = normalize_items(raw)
-            if [it["key"] for it in live_items] != original:
-                write_folder_cache(media_id, folder, live_items)
-                return {"ok": False, "reason": "stale", "message": "线上内容或顺序已有变化，本次没有写入。请先导出保留本地清单，再刷新核对。"}
+        hub.log("先核对线上顺序，确认后才执行写入…")
+        with CTX.client.faster(0.25, jitter=0.05):
+            raw = CTX.client.fav_resource_all(media_id)
+        live_items = normalize_items(raw)
+        live_keys = [it["key"] for it in live_items]
+        if len(live_keys) != len(set(live_keys)) or live_keys != original:
+            clear_folder_cache(media_id)
+            return {"ok": False, "reason": "stale", "message": "线上内容或顺序已有变化，本次没有写入。请先导出保留本地清单，再刷新核对。"}
+        pending = _sort_pending_path(media_id)
+        try:
+            with pending.open("x", encoding="utf-8") as out:
+                json.dump({"media_id": media_id, "original": original, "target": target,
+                           "created_at": datetime.now().isoformat(timespec="seconds")}, out, ensure_ascii=False)
+        except OSError:
+            return {"ok": False, "reason": "pending_review", "message": "无法创建待核对记录，未执行写入。请检查数据目录。"}
         applier = SortApplier(CTX.client, hub.emit, batch_size=batch_size)
         hub.attach(applier)
-        result = applier.run(media_id, original, target, deletions, additions)
+        # Never automatically repeat a write whose response may have been lost.
+        try:
+            with CTX.client.no_write_retries():
+                result = applier.run(media_id, original, target, deletions, additions)
+        finally:
+            clear_folder_cache(media_id)
+        if not result.get("ok"):
+            result["message"] = (result.get("message") or "整理没有完成。") + " 线上可能已有部分改动，请先导出本地清单并刷新核对，不要直接重复提交。"
+        if result.get("ok") and result.get("reason") != "noop":
+            hub.log("正在核对线上最终顺序…")
+            verified = False
+            matches = 0
+            for attempt in range(3):
+                if attempt and applier.stop_flag.wait(2 * attempt):
+                    break
+                try:
+                    actual = applier._fetch_keys(media_id)
+                except Exception:
+                    actual = None
+                if actual == target and len(actual) == len(set(actual)):
+                    matches += 1
+                    if matches >= 2:
+                        verified = True
+                        break
+                else:
+                    matches = 0
+            if not verified:
+                return {"ok": False, "reason": "unverified", "message": "写入已结束，但暂时无法确认线上顺序。请稍后刷新核对；本地草稿保留。"}
+        if result.get("ok"):
+            try:
+                pending.unlink()
+            except OSError:
+                return {"ok": False, "reason": "unverified", "message": "线上顺序已核对，但本地待核对记录无法清除。请检查数据目录；草稿保留。"}
         # 成功的提交留一份快照，之后才发现排错了还能倒回来
         if result.get("ok") and result.get("reason") != "noop":
             record_commit(
@@ -2127,6 +2215,8 @@ def api_sort_rollback(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, 
     want = [str(k) for k in (target.get("before") or [])]
     if not media_id or not want:
         return {"ok": False, "error": "这条记录不完整，倒不回去"}
+    if _sort_pending_path(media_id).exists():
+        return {"ok": False, "reason": "pending_review", "error": "上次整理结果尚未核对，请先在整理页核对线上内容。"}
 
     try:
         account = CTX.client.my_account()
@@ -2154,9 +2244,45 @@ def api_sort_rollback(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, 
             return {"ok": False, "reason": "api", "message": friendly_error(exc)}
 
         hub.log(f"现在线上 {len(current)} 条，要倒回去的是 {len(want)} 条")
+        if len(set(current)) != len(current) or len(set(want)) != len(want) or set(current) != set(want):
+            return {"ok": False, "reason": "stale", "message": "线上条目与回滚记录不一致，未执行回滚。"}
+        pending = _sort_pending_path(media_id)
+        try:
+            with pending.open("x", encoding="utf-8") as out:
+                json.dump({"media_id": media_id, "original": current, "target": want,
+                           "created_at": datetime.now().isoformat(timespec="seconds")}, out, ensure_ascii=False)
+        except OSError:
+            return {"ok": False, "reason": "pending_review", "message": "无法创建待核对记录，未执行回滚。"}
         applier = SortApplier(CTX.client, hub.emit, batch_size=200)
         hub.attach(applier)
-        result = applier.run(media_id, current, want)
+        try:
+            with CTX.client.no_write_retries():
+                result = applier.run(media_id, current, want)
+        finally:
+            clear_folder_cache(media_id)
+        if result.get("ok"):
+            verified = False
+            matches = 0
+            for attempt in range(3):
+                if attempt and applier.stop_flag.wait(2 * attempt):
+                    break
+                try:
+                    actual = applier._fetch_keys(media_id)
+                except Exception:
+                    actual = None
+                if actual == want and len(actual) == len(set(actual)):
+                    matches += 1
+                    if matches >= 2:
+                        verified = True
+                        break
+                else:
+                    matches = 0
+            if not verified:
+                return {"ok": False, "reason": "unverified", "message": "回滚写入已结束，但暂时无法确认线上顺序，请稍后刷新核对。"}
+            try:
+                pending.unlink()
+            except OSError:
+                return {"ok": False, "reason": "unverified", "message": "线上已核对，但无法清除待核对记录，请检查数据目录。"}
         if result.get("ok"):
             # 标成已回滚，免得手一抖倒两次
             with _COMMITS_LOCK:
@@ -2217,6 +2343,8 @@ ROUTES: Dict[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = 
     "/api/draft/save": api_draft_save,
     "/api/draft/load": api_draft_load,
     "/api/draft/clear": api_draft_clear,
+    "/api/draft/archive": api_draft_archive,
+    "/api/sort/resolve": api_sort_resolve,
     "/api/video/resolve": api_video_resolve,
     "/api/video/search": api_video_search,
     "/api/video/tags": api_video_tags,

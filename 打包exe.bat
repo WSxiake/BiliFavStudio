@@ -11,6 +11,6 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-echo 完成。发布包在 release\v1.0.0 文件夹。
+echo 完成。发布包在 release\v1.0.1 文件夹。
 pause
 endlocal

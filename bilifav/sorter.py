@@ -309,8 +309,7 @@ class SortApplier:
                 elif kind == FATAL:
                     return {"ok": False, "reason": "api", "message": f"{label}：{message}"}
                 else:
-                    self._log(f"添加失败：{label} —— {message}", "error")
-                    self.skipped_additions.add(str(item.get("key") or ""))
+                    return {"ok": False, "reason": "uncertain", "message": f"添加结果无法确认：{label}。请先刷新核对线上内容；本地草稿保留。"}
 
             self._event("sort_stage", stage="add", done=index, total=total)
 
@@ -373,6 +372,8 @@ class SortApplier:
         wanted = [k for k in target if k]
         current_set = set(current)
         wanted_set = set(wanted)
+        if len(current) != len(current_set):
+            return {"ok": False, "reason": "uncertain", "message": "线上列表包含重复条目，已停止排序。请稍后刷新核对；本地草稿保留。"}
 
         if not (deletions or additions):
             # 纯排序：两边必须严格一致。不一致说明界面上那份是过期数据，
@@ -389,14 +390,15 @@ class SortApplier:
             # 有增删的时候，两边有点出入是正常的（比如某个视频就是加不进去），
             # 这里做宽容对齐，并把发生了什么如实告诉用户。
             ghost = [k for k in wanted if k not in current_set]
+            unexpected = [k for k in ghost if k not in self.skipped_additions]
+            if unexpected:
+                return {"ok": False, "reason": "uncertain", "message": "增删后部分内容尚未确认，已停止排序。请刷新核对线上内容；本地草稿保留。"}
             if ghost:
-                wanted = [k for k in wanted if k in current_set]
-                note.append(f"{len(ghost)} 条没能在收藏夹里确认到，已从本次排列中排除")
+                return {"ok": False, "reason": "uncertain", "message": "部分视频未能添加，已停止排序。请刷新核对；本地草稿保留。"}
 
             extra = [k for k in current if k not in wanted_set]
             if extra:
-                wanted = wanted + extra
-                note.append(f"{len(extra)} 条是这次新出现的，已排到末尾")
+                return {"ok": False, "reason": "uncertain", "message": "增删后线上出现未预期的内容，已停止排序。请刷新核对；本地草稿保留。"}
 
         for text in note:
             self._log(text, "warn")
@@ -486,7 +488,7 @@ class SortApplier:
         if additions:
             summary.append(f"添加 {len(additions)} 条")
         summary.append(f"移动 {done_ops} 次")
-        self._log("全部完成：" + "、".join(summary), "ok")
+        self._log("写入请求已结束，等待核对：" + "、".join(summary), "info")
         return {"ok": True, "reason": "finished", "ops": done_ops,
                 "batches": len(batches), "deleted": len(deletions),
                 "added": len(additions), "notes": note}

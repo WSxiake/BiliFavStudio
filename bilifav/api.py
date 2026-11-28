@@ -225,6 +225,16 @@ class BiliClient:
         self.log(f"{reason}，{wait:.1f}s 后重试（第 {attempt + 1} 次）", "warn")
         self._sleep(wait)
 
+    @contextlib.contextmanager
+    def no_write_retries(self):
+        """Limit ambiguous sorting writes to one attempt in this thread."""
+        old = getattr(self._request_pace, "no_write_retries", False)
+        self._request_pace.no_write_retries = True
+        try:
+            yield
+        finally:
+            self._request_pace.no_write_retries = old
+
     # ---------------- 请求 ----------------
     @property
     def csrf(self) -> str:
@@ -245,6 +255,8 @@ class BiliClient:
         signed: bool = False,
         retries: int = 4,
     ) -> Any:
+        if method.upper() != "GET" and getattr(self._request_pace, "no_write_retries", False):
+            retries = 0
         if need_csrf:
             token = self.csrf
             if not token:

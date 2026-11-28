@@ -1072,6 +1072,13 @@
       refreshRollback();
     } catch (err) {
       if (!isCurrent()) return;
+      if (err.draftBackupFailed) {
+        S.sort.loading = true;
+        clearLoadingHint();
+        $('#sort-list').innerHTML = `<div class="empty"><p>${esc(err.message)}</p></div>`;
+        toast(err.message, 'err', 12000);
+        return;
+      }
       if (cacheUsable) {
         toast(`刷新没有完成：${err.message}。已保留本地缓存`, 'warn');
         await loadSortFolder(mediaId);
@@ -3645,7 +3652,19 @@ av12345"></textarea>
       S.task.busy = true;
       S.task.kind = 'sort';
       toggleTaskPop(true);
-    } catch (err) { toast(err.message, 'err', 6000); }
+    } catch (err) {
+      if (err.payload?.reason === 'pending_review') {
+        const confirmed = await confirmBox('上次整理结果待核对',
+          '请先导出本地清单，去 B 站确认收藏夹当前内容。确认后将刷新线上列表，并把无法直接恢复的旧草稿备份到本机。', '我已核对，刷新');
+        if (confirmed) {
+          try {
+            await api('/api/sort/resolve', {media_id: mediaId, confirmed: true});
+            sortSubmitPending = false;
+            await loadSortFolder(mediaId, true);
+          } catch (error) { toast(error.message, 'err', 8000); }
+        }
+      } else toast(err.message, 'err', 6000);
+    }
     finally { sortSubmitPending = false; }
   });
 
@@ -3813,7 +3832,7 @@ av12345"></textarea>
         if (r.ok) {
           toast(r.message || (kindLabel + '完成啦～'), 'ok', 6000);
           if (data.kind === 'copy') refreshFolders();
-          if (data.kind === 'sort' && S.sort.folder) {
+          if (data.kind === 'sort' && S.sort.folder && Number(data.extra?.folder?.media_id) === Number(S.sort.folder.media_id)) {
             // 增删之后线上的内容和顺序都变了，老老实实重新拉一遍最稳
             const mid = S.sort.folder.media_id;
             await clearDraft(mid);
@@ -3826,16 +3845,7 @@ av12345"></textarea>
           }
         } else if (r.reason && r.reason !== 'noop') {
           toast(r.message || '任务没能跑完', 'err', 7000);
-          // 做到一半失败的话，线上状态已经变了，也得重新读一遍
-          if (data.kind === 'sort' && S.sort.folder && (r.deleted || r.added || r.ops)) {
-            const mid = S.sort.folder.media_id;
-            await clearDraft(mid);
-            S.sort.deleted = new Set();
-            S.sort.extra = [];
-            S.sort.stack = []; S.sort.redo = []; S.sort.locked.clear();
-            S.sort.order = S.sort.original.slice();
-            loadSortFolder(mid, true);
-          }
+          // Keep the target and saved draft available for export and comparison.
         }
       }
       S.task.busy = !!data.busy;
@@ -5747,8 +5757,16 @@ av12345"></textarea>
     const baselineChanged = Array.isArray(d.original) && d.original.join('\0') !== S.sort.original.join('\0');
     if (baselineChanged || hit !== nowKeys.size || new Set(d.order).size !== d.order.length
       || d.order.some(k => !allowed.has(k))) {
-      // 对不上：收藏夹多半被改过了，这份草稿作废
-      await clearDraft(mediaId);
+      // Preserve the old target even when the live baseline has changed.
+      try {
+        const backup = await api('/api/draft/archive', {media_id: mediaId});
+        toast(`线上内容或顺序已变化，旧草稿未套用，已备份到 ${backup.path}`, 'warn', 12000);
+      } catch (_) {
+        S.sort.loading = true;
+        const error = new Error('旧草稿备份失败，已暂停读取以防覆盖，请检查数据目录');
+        error.draftBackupFailed = true;
+        throw error;
+      }
       return false;
     }
 

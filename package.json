@@ -1,9 +1,9 @@
 {
   "name": "bilifav-studio-checks",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "scripts": {
-    "test": "node tests/ui/efficiency.cjs"
+    "test": "node tests/ui/efficiency.cjs && node tests/ui/draft-conflict.cjs"
   },
   "devDependencies": {
     "playwright": "1.62.1"
