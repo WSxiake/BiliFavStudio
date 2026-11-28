@@ -603,6 +603,33 @@ def api_video_info(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any
     }
 
 
+def api_video_parts(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
+    """Load video parts only when requested; do not alter the favorite."""
+    bvid = str(body.get("bvid") or query.get("bvid") or "").strip()
+    if not re.fullmatch(r"BV[0-9A-Za-z]{10}", bvid):
+        return {"ok": False, "error": "视频编号无效，无法读取分 P"}
+    CTX.ensure_loaded()
+    try:
+        detail = CTX.client.video_detail(bvid=bvid)
+        pages = detail.get("pages")
+        if not isinstance(pages, list) or not pages:
+            return {"ok": False, "error": "B 站没有返回分 P 信息"}
+        parts = []
+        seen = set()
+        for item in pages:
+            if not isinstance(item, dict):
+                raise ValueError("分 P 数据格式不完整")
+            cid, page = int(item.get("cid") or 0), int(item.get("page") or 0)
+            duration = int(item.get("duration") or 0)
+            if cid <= 0 or page <= 0 or cid in seen or duration <= 0:
+                raise ValueError("分 P 编号或时长不完整")
+            seen.add(cid)
+            parts.append({"cid": cid, "page": page, "title": str(item.get("part") or "")[:300], "duration": duration})
+        return {"ok": True, "parts": parts}
+    except Exception as exc:
+        return {"ok": False, "error": friendly_error(exc)}
+
+
 def api_video_tags(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
     """某个视频在 B 站上的标签（详情面板、以及「按站内标签自动打标签」用）。"""
     bvid = str(body.get("bvid") or query.get("bvid") or "").strip()
@@ -2349,6 +2376,7 @@ ROUTES: Dict[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = 
     "/api/video/search": api_video_search,
     "/api/video/tags": api_video_tags,
     "/api/video/info": api_video_info,
+    "/api/video/parts": api_video_parts,
     "/api/copy/start": api_copy_start,
     "/api/sort/apply": api_sort_apply,
     "/api/sort/rollback": api_sort_rollback,
@@ -2367,7 +2395,7 @@ GET_ONLY = {"/api/account", "/api/login/qr", "/api/login/qr/poll", "/api/folder/
             "/api/folder/cache",
             "/api/folders/mine", "/api/task/status", "/api/health", "/api/tasks",
             "/api/up/search", "/api/up/folders", "/api/video/search", "/api/video/tags",
-            "/api/video/info", "/api/draft/load", "/api/prefs",
+            "/api/video/info", "/api/video/parts", "/api/draft/load", "/api/prefs",
             "/api/sort/strategies", "/api/system/theme"}
 
 

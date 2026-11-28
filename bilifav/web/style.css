@@ -4432,6 +4432,10 @@ body.sort-editing .titlebar .section-help { color: var(--active-fg); }
 /* 标签本身不许被压缩 —— 宁可滚动，也不要把字挤成省略号 */
 .page[data-page="sort"] .tabs > .tab,
 .page[data-page="sort"] .tabs .tag-tabs > .tab { flex: none; }
+.dt-parts-list { display: grid; gap: 6px; max-height: 220px; overflow: auto; margin: 8px 0; }
+.dt-parts-list label { display: flex; align-items: flex-start; gap: 6px; line-height: 1.5; overflow-wrap: anywhere; }
+.dt-parts-list input { flex: none; margin-top: 3px; }
+.dt-parts-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 /*
   「全部」原本想用 sticky 吸在左边，试了不行 —— 这个结构下
   （.tabs 是 flex、里面还套了一层 .tag-tabs）sticky 不生效，

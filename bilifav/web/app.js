@@ -2573,14 +2573,38 @@ av12345"></textarea>
     return pageSlice();
   }
 
+  let partSelectionRevision = 0;
+  const stalePartSelections = new Set();
+  let partStoreRaw = null, partStoreCache = {};
+  function partSelectionStore() {
+    const raw = PREFS.ui['bilifav.partSelections'] || '{}';
+    if (partStoreRaw === raw) return partStoreCache;
+    partStoreRaw = raw;
+    try { const x = JSON.parse(raw); partStoreCache = x && typeof x === 'object' && !Array.isArray(x) ? x : {}; }
+    catch (_) { partStoreCache = {}; }
+    return partStoreCache;
+  }
+  function partSelectionKey(key) { return `${S.account?.mid || 0}:${currentFolderId()}:${key}`; }
+  function effectiveDuration(it, key) {
+    if (stalePartSelections.has(partSelectionKey(key))) return NaN;
+    const saved = partSelectionStore()[partSelectionKey(key)];
+    return saved && Number.isFinite(Number(saved.seconds)) && Number(saved.seconds) >= 0 ? Number(saved.seconds) : Number(it?.duration);
+  }
+  function refreshDetailDuration(key) {
+    const node = $('#dt-stat-duration');
+    if (node && detailKey === key) {
+      const duration = effectiveDuration(itemMap().get(key), key);
+      node.textContent = Number.isFinite(duration) ? fmtDuration(duration) : '待确认';
+    }
+  }
   function durationTotal(keys, map) {
     let count = 0, seconds = 0, unknown = 0;
     for (const k of keys) {
       const it = map.get(k);
       if (!it || it.invalid || S.sort.deleted.has(k)) continue;
       count += 1;
-      const duration = Number(it.duration);
-      if (Number.isFinite(duration) && duration > 0) seconds += duration;
+      const duration = effectiveDuration(it, k);
+      if (Number.isFinite(duration) && duration >= 0 && (duration > 0 || partSelectionStore()[partSelectionKey(k)])) seconds += duration;
       else unknown += 1;
     }
     return { count, seconds, unknown };
@@ -2590,15 +2614,15 @@ av12345"></textarea>
 
   function sortDurationIndex(map) {
     const signature = [S.sort.items,S.sort.extra,S.sort.extra.length,S.sort.order,S.sort.order.length,
-      S.sort.deleted,S.sort.deleted.size,localHistoryRevision];
+      S.sort.deleted,S.sort.deleted.size,localHistoryRevision,partSelectionRevision];
     if (sameDataSignature(sortDurationIndex.cache?.signature, signature)) return sortDurationIndex.cache;
     const n = S.sort.order.length, seconds = new Float64Array(n+1), unknown = new Uint32Array(n+1), count = new Uint32Array(n+1);
     const indices = new Map();
     for (let i = 0; i < n; i++) {
       const key = S.sort.order[i], it = map.get(key), valid = it && !it.invalid && !S.sort.deleted.has(key);
-      const duration = Number(it?.duration);
+      const duration = effectiveDuration(it, key);
       indices.set(key,i); seconds[i+1] = seconds[i]; unknown[i+1] = unknown[i]; count[i+1] = count[i];
-      if (valid) { count[i+1]++; if (Number.isFinite(duration) && duration > 0) seconds[i+1] += duration; else unknown[i+1]++; }
+      if (valid) { count[i+1]++; if (Number.isFinite(duration) && duration >= 0 && (duration > 0 || partSelectionStore()[partSelectionKey(key)])) seconds[i+1] += duration; else unknown[i+1]++; }
     }
     return sortDurationIndex.cache = {signature,seconds,unknown,count,indices};
   }
@@ -5796,6 +5820,53 @@ av12345"></textarea>
   const ownerCache = new Map();
   const siteTagRequests = new Map();
   const ownerRequests = new Map();
+  const partsCache = new Map(), partsRequests = new Map();
+
+  async function loadParts(it) {
+    const key = it.key, contextKey = partSelectionKey(key), box = $('#dt-parts');
+    if (!box || !it.bvid) return;
+    box.innerHTML = '<span class="hint">正在读取分 P…</span>';
+    try {
+      const parts = await readDetailCached(partsCache, partsRequests, it.bvid, async () => {
+        const data = await api(`/api/video/parts?bvid=${encodeURIComponent(it.bvid)}`);
+        return data.parts;
+      });
+      if (detailKey !== key || $('#dt-parts') !== box || partSelectionKey(key) !== contextKey) return;
+      const value = partSelectionStore()[contextKey];
+      const saved = value && Array.isArray(value.cids) ? value : null;
+      const selected = saved ? new Set(saved.cids) : new Set(parts.map(p => p.cid));
+      const available = new Set(parts.map(p => p.cid));
+      const missing = saved && (saved.cids.some(cid => !available.has(cid)) ||
+        (Array.isArray(saved.lengths) && saved.lengths.some(([cid, seconds]) => parts.find(p => p.cid === cid)?.duration !== seconds)));
+      if (missing) { stalePartSelections.add(partSelectionKey(key)); partSelectionRevision++; updateDurationSummary(); refreshDetailDuration(key); }
+      box.innerHTML = `${missing ? '<p class="hint">已选分 P 的列表或时长已变化，请重新选择并保存；确认前不计入时长。</p>' : ''}` +
+        `<div class="dt-parts-list">${parts.map(p => `<label><input type="checkbox" data-part-cid="${p.cid}" ${selected.has(p.cid) ? 'checked' : ''}> P${p.page} ${esc(p.title)} · ${fmtDuration(p.duration)}</label>`).join('')}</div>` +
+        '<div class="dt-parts-actions"><button class="tbtn" id="dt-parts-save">保存选择</button> <button class="tbtn" id="dt-parts-reset">恢复默认</button> <button class="tbtn" id="dt-parts-refresh">重新读取</button></div>';
+      $('#dt-parts-save').onclick = () => {
+        if (partSelectionKey(key) !== contextKey) { toast('账号或收藏夹已切换，请重新打开视频详情', 'warn'); return; }
+        const chosen = new Set([...box.querySelectorAll('[data-part-cid]:checked')].map(el => Number(el.dataset.partCid)));
+        const store = partSelectionStore();
+        const picked = parts.filter(p => chosen.has(p.cid));
+        store[partSelectionKey(key)] = {cids:[...chosen], lengths:picked.map(p => [p.cid,p.duration]), seconds:picked.reduce((sum,p) => sum+p.duration,0)};
+        queueUiSave('bilifav.partSelections', JSON.stringify(store));
+        stalePartSelections.delete(partSelectionKey(key));
+        partSelectionRevision++; updateDurationSummary(); refreshDetailDuration(key);
+        toast('已保存分 P 统计选择（仅本机）', 'ok');
+      };
+      $('#dt-parts-reset').onclick = () => {
+        if (partSelectionKey(key) !== contextKey) { toast('账号或收藏夹已切换，请重新打开视频详情', 'warn'); return; }
+        const store = partSelectionStore(); delete store[partSelectionKey(key)];
+        queueUiSave('bilifav.partSelections', JSON.stringify(store));
+        stalePartSelections.delete(partSelectionKey(key));
+        partSelectionRevision++; updateDurationSummary(); refreshDetailDuration(key);
+        loadParts(it); toast('已恢复默认时长', 'ok');
+      };
+      $('#dt-parts-refresh').onclick = () => { partsCache.delete(it.bvid); loadParts(it); };
+    } catch (err) {
+      if (detailKey === key && $('#dt-parts') === box) box.innerHTML = `<span class="hint">${esc(err.message)}</span> <button class="tbtn" id="dt-parts-retry">重试</button>`;
+      const retry = $('#dt-parts-retry'); if (retry) retry.onclick = () => loadParts(it);
+    }
+  }
 
   // 同一资源尚未读完时共享 Promise，成功后走缓存；失败不长期缓存。
   function readDetailCached(cache, pending, key, request) {
@@ -5896,11 +5967,13 @@ av12345"></textarea>
         </dd>
         <dt>上传日期</dt><dd>${fmtDay(it.pubtime)}</dd>
         <dt>收藏日期</dt><dd>${fmtDay(it.fav_time)}</dd>
-        <dt>时长</dt><dd>${fmtDuration(it.duration)}</dd>
+        <dt>视频时长</dt><dd>${fmtDuration(it.duration)}</dd>
+        <dt>统计时长</dt><dd id="dt-stat-duration">${Number.isFinite(effectiveDuration(it, key)) ? fmtDuration(effectiveDuration(it, key)) : '待确认'}</dd>
         <dt title="按完整清单顺序计算，包含本条，不含待删除和失效视频">累计至此</dt><dd id="dt-cumulative" data-key="${esc(key)}"></dd>
         <dt>播放量</dt><dd>${fmtNum(it.play)}</dd>
         <dt>弹幕量</dt><dd>${fmtNum(it.danmaku)}</dd>
       </dl>
+      <div class="dt-sec"><b>分 P 时长</b><div id="dt-parts">${it.bvid && Number(it.type) === 2 ? '<button class="tbtn" id="dt-parts-load">查看并选择分 P</button><p class="hint">按需读取；选择只影响本机时长统计。</p>' : '<span class="hint">当前条目暂不支持读取分 P。</span>'}</div></div>
       <div class="dt-sec">
         <b>站内标签</b>
         <div class="dt-tags" id="dt-site-tags"><span class="hint">读取中…</span></div>
@@ -5927,6 +6000,7 @@ av12345"></textarea>
     updateDurationSummary();
 
     renderDetailMine(key);
+    if ($('#dt-parts-load')) $('#dt-parts-load').onclick = () => loadParts(it);
     // 已缓存资料立即显示；尚未读取的资料只在当前卡片停留后追加请求。
     const bvid = it.bvid || it.key;
     if (siteTagCache.has(bvid)) renderSiteTags($('#dt-site-tags'), siteTagCache.get(bvid));
