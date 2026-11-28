@@ -16,6 +16,7 @@ venv/
 
 # 打包产物
 build/
+build-*/
 dist/
 *.spec
 

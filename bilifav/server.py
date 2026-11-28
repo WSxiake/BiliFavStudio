@@ -616,15 +616,19 @@ def api_video_parts(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, An
             return {"ok": False, "error": "B 站没有返回分 P 信息"}
         parts = []
         seen = set()
-        for item in pages:
-            if not isinstance(item, dict):
-                raise ValueError("分 P 数据格式不完整")
-            cid, page = int(item.get("cid") or 0), int(item.get("page") or 0)
-            duration = int(item.get("duration") or 0)
-            if cid <= 0 or page <= 0 or cid in seen or duration <= 0:
-                raise ValueError("分 P 编号或时长不完整")
-            seen.add(cid)
-            parts.append({"cid": cid, "page": page, "title": str(item.get("part") or "")[:300], "duration": duration})
+        try:
+            for item in pages:
+                if not isinstance(item, dict):
+                    raise ValueError("分 P 数据格式不完整")
+                cid, page = int(item.get("cid") or 0), int(item.get("page") or 0)
+                duration = int(item.get("duration") or 0)
+                if cid <= 0 or page <= 0 or cid in seen or duration <= 0:
+                    raise ValueError("分 P 编号或时长不完整")
+                seen.add(cid)
+                parts.append({"cid": cid, "page": page, "title": str(item.get("part") or "")[:300], "duration": duration})
+        except (TypeError, ValueError) as exc:
+            # 这一条宁可明确报「数据不完整」，也不拿缺项去猜总时长。
+            return {"ok": False, "error": f"分 P 数据不完整：{exc}"}
         return {"ok": True, "parts": parts}
     except Exception as exc:
         return {"ok": False, "error": friendly_error(exc)}
@@ -1881,6 +1885,12 @@ def _video_brief(detail: Dict[str, Any]) -> Dict[str, Any]:
     title = str(detail.get("title") or "").strip()
     upper = str(owner.get("name") or "").strip()
     avid = int(detail.get("aid") or 0)
+    try:
+        parts = int(detail.get("videos") or 0)
+    except (TypeError, ValueError):
+        parts = 0
+    if not parts and isinstance(detail.get("pages"), list):
+        parts = len(detail["pages"])
     return {
         "key": f"{avid}:2",
         "avid": avid,
@@ -1891,6 +1901,7 @@ def _video_brief(detail: Dict[str, Any]) -> Dict[str, Any]:
         "upper_info": {"mid": int(owner.get("mid") or 0), "name": upper,
                        "face": str(owner.get("face") or "")},
         "duration": int(detail.get("duration") or 0),
+        "parts": parts,
         "pubtime": int(detail.get("pubdate") or 0),
         "fav_time": 0,
         "play": int(stat.get("view") or 0),

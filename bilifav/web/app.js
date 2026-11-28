@@ -1024,6 +1024,7 @@
     $('#sort-workspace').classList.remove('hidden');
     $('#sort-folder-title').textContent = meta?.title || `收藏夹 ${mediaId}`;
     S.sort.loading = true;
+    partAutoReset();
     S.sort.loadedCount = 0;
     S.sort.fromCache = false;
     S.sort.folder = meta || {media_id: mediaId, title: `收藏夹 ${mediaId}`};
@@ -1724,6 +1725,7 @@ av12345"></textarea>
     durationAll: focusStep('sort', '[data-duration="scope"]', '全部或筛选结果时长', '这组统计跨所有页计算；设置筛选后，只计算符合筛选条件的视频。待删除和失效视频不计入，未知时长另行标明。'),
     durationPage: focusStep('sort', '[data-duration="page"]', '本页时长', '这组统计只计算当前页显示的视频，同样排除待删除和失效项。'),
     durationPicked: focusStep('sort', '[data-duration="picked"]', '已选视频的跨页时长', '这组统计合计全部已选视频，包含其他页及当前筛选之外的选择。待删除和失效视频不计入。'),
+    partDuration: focusStep('sort', '#ctx-menu [data-part-config]', '按分 P 统计时长', '在卡片上右键，打开「分 P 时长统计…」。多 P 视频默认只统计第 1 P；软件会逐个读取当前页所需时长。右键选择参与统计的分 P，保存后卡片左下角显示数量；读取失败时显示时长未知。', { panel: 'cardMenu', requiresSingle: true, dialog: '#part-dialog-body', dialogHeading: '选择参与统计的分 P', dialogText: '默认只勾选第 1 P。勾选或取消后点「保存选择」；保存后卡片左下角显示已统计的 P 数。取不到分 P 时显示时长未知，不会猜测分 P 内容。' }),
     detailOpen: focusStep('sort', '#sort-list .card', '打开视频详情', '点击卡片，在左侧查看视频资料和我的标签。详情与收藏夹列表共用左侧栏，右侧页目录独立开关。', { requiresSingle: true }),
     detailInfo: focusStep('sort', '#detail .dt-meta', '查看视频资料', '这里列出当前视频的 UP 主、投稿日期、收藏日期和时长等资料。', { panel: 'detail' }),
     cumulative: focusStep('sort', '#dt-cumulative', '查看累计至此的时长', '按完整清单顺序累加到当前视频，包含本条，不随筛选缩短；不计待删除和失效视频。', { panel: 'detail' }),
@@ -1784,9 +1786,9 @@ av12345"></textarea>
   const HELP_TOPICS = {
     folders: { title: '收藏夹', steps: focusSteps('folderChoose', 'folderSearch', 'folderOrder', 'folderNew', 'folderMenu', 'folderRefresh', 'folderClean') },
     filters: { title: '筛选与多选', steps: focusSteps('search', 'filterScope', 'filterDate', 'multi') },
-    sorting: { title: '排序与增删', steps: focusSteps('drag', 'sortChips', 'add', 'import', 'delete', 'clipboardCopy', 'clipboardPaste') },
+    sorting: { title: '排序与增删', steps: focusSteps('drag', 'sortChips', 'add', 'import', 'delete', 'clipboardCopy', 'clipboardPaste', 'partDuration') },
     saving: { title: '保存与提交', steps: focusSteps('save', 'saveState', 'submit', 'undo', 'redo', 'reset', 'rollback') },
-    duration: { title: '时长统计', steps: focusSteps('durationAll', 'durationPage', 'durationPicked') },
+    duration: { title: '时长统计', steps: focusSteps('durationAll', 'durationPage', 'durationPicked', 'partDuration') },
     pages: { title: '页目录', steps: focusSteps('pageWidth', 'pageSize', 'pageJump', 'pageLock') },
     tags: { title: '标签', steps: focusSteps('tagColor', 'tagCreate', 'tagPin', 'tagCopy', 'tagSync') },
     detail: { title: '视频详情', steps: focusSteps('detailInfo', 'cumulative', 'itemTags', 'detailCopy') },
@@ -1901,6 +1903,11 @@ av12345"></textarea>
     const target = tutFind(spec.target);
     const modal = $('#modal-mask.show');
     if (modal && (!target || !modal.contains(target)) && !(spec.panel === 'tags' && $('#tag-name'))) {
+      // 有些步骤点完菜单项会打开设置窗：窗一开就把高亮接到窗内，别让用户看到「先关闭窗口」。
+      if (spec.dialog) {
+        const inner = tutFind(spec.dialog);
+        if (inner) return { target: inner, heading: spec.dialogHeading || heading, text: spec.dialogText || text, pending: false };
+      }
       return pending('#modal-x', '先关闭当前窗口', '点这个关闭按钮，返回当前教程所需的界面。');
     }
     if (spec.page && tutCurrentPage() !== spec.page) {
@@ -2635,11 +2642,12 @@ av12345"></textarea>
     return pageSlice();
   }
 
+  const PART_SELECTIONS_PREF = 'bilifav.partSelections';
   let partSelectionRevision = 0;
   const stalePartSelections = new Set();
   let partStoreRaw = null, partStoreCache = {};
   function partSelectionStore() {
-    const raw = PREFS.ui['bilifav.partSelections'] || '{}';
+    const raw = PREFS.ui[PART_SELECTIONS_PREF] || '{}';
     if (partStoreRaw === raw) return partStoreCache;
     partStoreRaw = raw;
     try { const x = JSON.parse(raw); partStoreCache = x && typeof x === 'object' && !Array.isArray(x) ? x : {}; }
@@ -2647,18 +2655,338 @@ av12345"></textarea>
     return partStoreCache;
   }
   function partSelectionKey(key) { return `${S.account?.mid || 0}:${currentFolderId()}:${key}`; }
-  function effectiveDuration(it, key) {
-    if (stalePartSelections.has(partSelectionKey(key))) return NaN;
+  /** 只看已保存的原始记录；旧版本没有 total 字段也照样能用。 */
+  function rawPartSelection(key) {
     const saved = partSelectionStore()[partSelectionKey(key)];
-    return saved && Number.isFinite(Number(saved.seconds)) && Number(saved.seconds) >= 0 ? Number(saved.seconds) : Number(it?.duration);
+    return saved && Array.isArray(saved.cids) ? saved : null;
   }
-  function refreshDetailDuration(key) {
-    const node = $('#dt-stat-duration');
-    if (node && detailKey === key) {
-      const duration = effectiveDuration(itemMap().get(key), key);
-      node.textContent = Number.isFinite(duration) ? fmtDuration(duration) : '待确认';
+  /**
+   * 已保存且仍可用于统计的分 P 选择。
+   *
+   * 分 P 列表变化后会被 stalePartSelections 标住 —— 这时不拿旧秒数冒充，
+   * 统计里记为「待确认」，等用户重新选择保存。
+   */
+  function savedPartSelection(key) {
+    if (stalePartSelections.has(partSelectionKey(key))) return null;
+    const saved = rawPartSelection(key);
+    if (!saved) return null;
+    const cids = saved.cids.map(Number).filter(cid => Number.isFinite(cid) && cid > 0);
+    const seconds = Number(saved.seconds);
+    if (!Number.isFinite(seconds) || seconds < 0) return null;
+    const total = Math.floor(Number(saved.total) || 0);
+    return { cids, seconds, total: total > 0 ? total : 0 };
+  }
+  function itemPartCount(it) {
+    const n = Number(it?.parts);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+  /**
+   * 统计用的时长。
+   *
+   * 多 P（或分 P 数未知）在拿到第 1 P 之前一律返回 NaN —— 不能拿整条时长冒充第 1 P。
+   * 单 P 视频的整条时长就是第 1 P；非视频条目没有分 P 概念。
+   * 已有保存选择（旧设置或用户手动选择）始终优先。
+   */
+  function effectiveDuration(it, key) {
+    if (!it) return NaN;
+    if (stalePartSelections.has(partSelectionKey(key))) return NaN;
+    const saved = savedPartSelection(key);
+    if (saved) return saved.seconds;
+    const duration = Number(it.duration);
+    if (Number(it.type) !== 2) return Number.isFinite(duration) && duration > 0 ? duration : NaN;
+    if (itemPartCount(it) === 1) return Number.isFinite(duration) && duration > 0 ? duration : NaN;
+    return NaN;
+  }
+  function partCountLabel(info) {
+    if (!info) return '';
+    return info.total > 1 ? `已统计 ${info.cids.length} / ${info.total} P` : `已统计 ${info.cids.length} P`;
+  }
+  /** 卡片左下角的小角标：只显示「统计了几个 P」，不去猜总共有几 P。 */
+  function partBadgeHtml(key) {
+    const info = savedPartSelection(key);
+    if (!info) return '';
+    // 确认是单 P 且只统计了这 1 P 时不额外显示；旧记录总 P 数未知时仍显示实际统计数。
+    if (info.total === 1 && info.cids.length === 1) return '';
+    const title = info.total
+      ? `已统计 ${info.cids.length} / ${info.total} P`
+      : `已统计 ${info.cids.length} P（总 P 数尚未读取）`;
+    return `<em class="pcount" title="${esc(title)}">${info.cids.length}P</em>`;
+  }
+  function partMenuLabel(key) {
+    if (stalePartSelections.has(partSelectionKey(key))) return '分 P 时长统计…（待重新选择）';
+    const info = savedPartSelection(key);
+    if (info) return `分 P 时长统计…（${info.total > 1 ? `${info.cids.length}/${info.total}` : info.cids.length}P）`;
+    const it = itemMap().get(key);
+    if (it && Number(it.type) === 2) {
+      if (itemPartCount(it) === 1) return '分 P 时长统计…（单 P）';
+      if (partAutoFailure(key)) return '分 P 时长统计…（读取失败，时长未知）';
+      return '分 P 时长统计…（第 1 P 待读取）';
+    }
+    return '分 P 时长统计…';
+  }
+  function cardDurationHtml(key, it) {
+    const duration = effectiveDuration(it, key);
+    return `${Number.isFinite(duration) ? fmtDuration(duration) : '待确认'}${partBadgeHtml(key)}`;
+  }
+  function partDurationTitle(key, it) {
+    if (!it) return '';
+    if (savedPartSelection(key)) return '时长按已保存的分 P 选择统计；右键卡片可修改';
+    if (Number(it.type) !== 2) return '右键卡片可按分 P 统计时长';
+    if (itemPartCount(it) === 1) return '单 P 视频，按整条时长统计';
+    const failure = partAutoFailure(key);
+    if (failure) return `分 P 读取失败，时长未知：${failure}`;
+    if (partAutoWaiting(key)) return '第 1 P 时长待读取，暂不计入统计';
+    return '第 1 P 时长未知，暂不计入统计';
+  }
+  function refreshCardDuration(key) {
+    const el = cardElOf.get(key), it = itemMap().get(key);
+    if (!el || !it) return;
+    const dur = el.querySelector('.dur');
+    if (dur) {
+      dur.innerHTML = cardDurationHtml(key, it);
+      dur.title = partDurationTitle(key, it);
     }
   }
+  function detailPartStatus(key) {
+    if (stalePartSelections.has(partSelectionKey(key))) return '分 P 已变化，待重新选择（右键卡片设置）';
+    const info = savedPartSelection(key);
+    if (info) return `${partCountLabel(info)}（右键卡片可改）`;
+    const it = itemMap().get(key);
+    if (!it || Number(it.type) !== 2) return '当前条目不支持分 P 统计';
+    if (itemPartCount(it) === 1) return '单 P 视频，按整条时长统计';
+    const failure = partAutoFailure(key);
+    if (failure) return `分 P 读取失败，时长未知：${failure}`;
+    if (partAutoWaiting(key)) return '第 1 P 时长正在读取，暂不计入统计';
+    return '第 1 P 时长未知，暂不计入统计（右键卡片可读取）';
+  }
+  function refreshDetailDuration(key) {
+    if (detailKey !== key) return;
+    const it = itemMap().get(key);
+    const node = $('#dt-stat-duration');
+    if (node) {
+      const duration = effectiveDuration(it, key);
+      node.textContent = Number.isFinite(duration) ? fmtDuration(duration) : '待确认';
+    }
+    const count = $('#dt-part-count');
+    if (count) count.textContent = detailPartStatus(key);
+  }
+
+  /* ==========================================================================
+     多 P 默认第 1 P：后台按需读取
+     ==========================================================================
+
+     收藏夹列表的 page 字段可靠地给出分 P 数，但 duration 只是「视频时长」，
+     不能可靠推出第 1 P 的秒数。所以单 P 直接用列表时长；多 P 在没保存过
+     选择时，按当前页/已选视频串行读取 view 接口，读到第 1 P 后写入
+     bilifav.partSelections 并立即参与统计。
+     读取是一条一条来的，可停止；失败或尚未读取时显示未知，不拿整条时长冒充。
+  */
+  const PART_AUTO_DELAY_MS = 2000;
+  const PART_AUTO_PAGE_LIMIT = 50;
+  const partAuto = {
+    gen: 0, busy: false, running: false, stopped: false,
+    queue: [], queued: new Set(), attempted: new Set(), failed: new Map(),
+    current: '', timer: null, done: 0, ctx: '',
+  };
+
+  function partAutoContext() { return `${S.account?.mid || 0}:${currentFolderId()}`; }
+  function partAutoFailure(key) { return partAuto.failed.get(partSelectionKey(key)) || ''; }
+  function partAutoWaiting(key) {
+    const ck = partSelectionKey(key);
+    return partAuto.queued.has(ck) || (partAuto.current && partSelectionKey(partAuto.current) === ck);
+  }
+  function partAutoNeeds(key, it = itemMap().get(key)) {
+    if (!it || Number(it.type) !== 2 || !it.bvid || it.invalid || S.sort.deleted.has(key)) return false;
+    const ck = partSelectionKey(key);
+    if (partAuto.attempted.has(ck) || partAuto.queued.has(ck)) return false;
+    if (partAuto.current && partSelectionKey(partAuto.current) === ck) return false;
+    if (rawPartSelection(key) || stalePartSelections.has(ck)) return false;
+    return itemPartCount(it) !== 1;
+  }
+  function partAutoPageKeys(limit = PART_AUTO_PAGE_LIMIT) {
+    if (!S.sort.folder || S.sort.loading) return [];
+    const slice = renderSlice(), out = [], seen = new Set();
+    const push = (key) => {
+      if (out.length >= limit || seen.has(key)) return;
+      const it = itemMap().get(key);
+      if (it && matchSortFilter(key, it) && partAutoNeeds(key, it)) { out.push(key); seen.add(key); }
+    };
+    for (let i = slice.from; i < slice.to && out.length < limit; i++) push(S.sort.order[i]);
+    // 跨页选中的视频也顺手读；仍受上限约束，避免一次排太多请求。
+    for (const key of S.sort.picked) { if (out.length >= limit) break; push(key); }
+    return out;
+  }
+  function partAutoAllKeys() {
+    if (!S.sort.folder || S.sort.loading) return [];
+    const out = [];
+    for (const key of S.sort.order) {
+      const it = itemMap().get(key);
+      if (it && partAutoNeeds(key, it)) out.push(key);
+    }
+    return out;
+  }
+  function partAutoRemaining() { return partAutoAllKeys().length; }
+  function partAutoStatusHtml() {
+    const failed = partAuto.failed.size;
+    const tail = failed ? `（${failed} 条失败）` : '';
+    if (partAuto.running || partAuto.busy) {
+      const total = partAuto.done + partAuto.queue.length + (partAuto.current ? 1 : 0);
+      return `<span>分P：正在读取 ${partAuto.done}/${total}${tail}</span>`
+        + '<button type="button" class="part-auto-btn" data-part-auto-stop>停止</button>';
+    }
+    const remaining = partAutoRemaining();
+    if (partAuto.stopped) {
+      return `<span>分P：已停止，${remaining} 条未读${tail}</span>`
+        + '<button type="button" class="part-auto-btn" data-part-auto-resume>继续</button>';
+    }
+    if (remaining) {
+      return `<span>分P：${remaining} 条多P未读${tail}</span>`
+        + '<button type="button" class="part-auto-btn" data-part-auto-all>读取全部</button>';
+    }
+    if (failed) return `<span>分P：${failed} 条读取失败，时长显示未知</span>`;
+    return '';
+  }
+  function updatePartAutoStatus() {
+    const box = $('#part-auto-status');
+    if (!box) return;
+    const html = partAutoStatusHtml();
+    if (box._html !== html) { box.innerHTML = html; box._html = html; }
+  }
+  function partAutoReset() {
+    partAuto.gen++;
+    partAuto.busy = false;
+    partAuto.running = false;
+    partAuto.stopped = false;
+    partAuto.queue = [];
+    partAuto.queued.clear();
+    partAuto.attempted.clear();
+    partAuto.failed.clear();
+    partAuto.current = '';
+    partAuto.done = 0;
+    partAuto.ctx = '';
+    if (partAuto.timer) { clearTimeout(partAuto.timer); partAuto.timer = null; }
+    updatePartAutoStatus();
+  }
+  function partAutoSync(mode = 'page') {
+    if (!S.sort.folder || S.sort.loading) { updatePartAutoStatus(); return; }
+    const ctx = partAutoContext();
+    if (partAuto.ctx !== ctx) { partAutoReset(); partAuto.ctx = ctx; }
+    if (partAuto.stopped) { updatePartAutoStatus(); return; }
+    const keys = mode === 'all' ? partAutoAllKeys() : partAutoPageKeys();
+    for (const key of keys) {
+      const ck = partSelectionKey(key);
+      if (partAuto.queued.has(ck) || partAuto.attempted.has(ck)) continue;
+      if (partAuto.current && partSelectionKey(partAuto.current) === ck) continue;
+      partAuto.queue.push(key);
+      partAuto.queued.add(ck);
+    }
+    if (partAuto.queue.length) { partAuto.running = true; partAutoKick(); }
+    updatePartAutoStatus();
+  }
+  function partAutoKick() {
+    if (!partAuto.running || partAuto.stopped || partAuto.busy || partAuto.timer) return;
+    while (partAuto.queue.length) {
+      const key = partAuto.queue.shift();
+      const ck = partSelectionKey(key);
+      partAuto.queued.delete(ck);
+      if (partAuto.attempted.has(ck)) continue;
+      const it = itemMap().get(key);
+      if (!it || !it.bvid || !partAutoNeeds(key, it)) continue;
+      partAuto.busy = true;
+      partAuto.current = key;
+      const run = partAuto.gen;
+      updatePartAutoStatus();
+      readPartsCached(it.bvid, false).then((parts) => {
+        if (run !== partAuto.gen || partSelectionKey(key) !== ck) return;
+        // 用户正为这条视频打开设置窗：让用户自己决定，后台不抢着写默认值。
+        const dlg = $('#part-dialog-body');
+        if (dlg && dlg.dataset.key === key && $('#modal-mask').classList.contains('show')) return;
+        if (rawPartSelection(key) || stalePartSelections.has(ck)) return;
+        const p1 = (parts || []).find(p => Number(p.page) === 1) || (parts || [])[0];
+        const cid = Number(p1?.cid), seconds = Number(p1?.duration);
+        if (!p1 || !Number.isFinite(cid) || !Number.isFinite(seconds) || seconds < 0) {
+          throw new Error('B 站没有返回第 1 P 时长');
+        }
+        const store = partSelectionStore();
+        store[ck] = {
+          cids: [cid], lengths: [[cid, seconds]], seconds,
+          total: parts.length, auto: true,
+        };
+        queueUiSave(PART_SELECTIONS_PREF, JSON.stringify(store));
+        partAuto.failed.delete(ck);
+        stalePartSelections.delete(ck);
+        partSelectionRevision++;
+        updateDurationSummary();
+        refreshCardDuration(key);
+        refreshDetailDuration(key);
+      }).catch((err) => {
+        if (run !== partAuto.gen || partSelectionKey(key) !== ck) return;
+        partAuto.failed.set(ck, err.message || '读取失败');
+        refreshCardDuration(key);
+        refreshDetailDuration(key);
+      }).finally(() => {
+        if (run !== partAuto.gen || partSelectionKey(key) !== ck) return;
+        partAuto.attempted.add(ck);
+        partAuto.busy = false;
+        partAuto.current = '';
+        partAuto.done++;
+        updatePartAutoStatus();
+        if (partAuto.queue.length) {
+          partAuto.timer = setTimeout(() => { partAuto.timer = null; partAutoKick(); }, PART_AUTO_DELAY_MS);
+        } else {
+          partAuto.running = false;
+        }
+      });
+      return;
+    }
+    partAuto.running = false;
+    updatePartAutoStatus();
+  }
+  function partAutoStop() {
+    partAuto.stopped = true;
+    partAuto.gen++;
+    partAuto.running = false;
+    if (partAuto.timer) { clearTimeout(partAuto.timer); partAuto.timer = null; }
+    if (partAuto.current) {
+      const key = partAuto.current, ck = partSelectionKey(key);
+      if (!partAuto.attempted.has(ck)) { partAuto.queue.unshift(key); partAuto.queued.add(ck); }
+    }
+    partAuto.current = '';
+    partAuto.busy = false;
+    updatePartAutoStatus();
+  }
+  function partAutoResume() {
+    if (!S.sort.folder) return;
+    partAuto.stopped = false;
+    partAuto.running = true;
+    if (partAuto.queue.length) { updatePartAutoStatus(); partAutoKick(); }
+    else partAutoSync('page');
+  }
+  async function partAutoReadAll() {
+    const keys = partAutoAllKeys();
+    if (!keys.length) { updatePartAutoStatus(); return; }
+    if (keys.length > 30) {
+      const ok = await confirmBox('读取全部分P？',
+        `还有 ${keys.length} 个多P视频需要逐个读取第1P时长。会一条一条慢速读取，可随时停止；不会修改 B 站。`,
+        '开始读取');
+      if (!ok) return;
+    }
+    partAuto.stopped = false;
+    partAuto.running = true;
+    partAutoSync('all');
+  }
+  function partAutoSkip(key) {
+    const ck = partSelectionKey(key);
+    partAuto.queue = partAuto.queue.filter(k => partSelectionKey(k) !== ck);
+    partAuto.queued.delete(ck);
+  }
+  $('#sort-duration-summary').addEventListener('click', (e) => {
+    const btn = e.target.closest && e.target.closest('button');
+    if (!btn) return;
+    if (btn.hasAttribute('data-part-auto-stop')) partAutoStop();
+    else if (btn.hasAttribute('data-part-auto-resume')) partAutoResume();
+    else if (btn.hasAttribute('data-part-auto-all')) partAutoReadAll();
+  });
   function durationTotal(keys, map) {
     let count = 0, seconds = 0, unknown = 0;
     for (const k of keys) {
@@ -2666,7 +2994,7 @@ av12345"></textarea>
       if (!it || it.invalid || S.sort.deleted.has(k)) continue;
       count += 1;
       const duration = effectiveDuration(it, k);
-      if (Number.isFinite(duration) && duration >= 0 && (duration > 0 || partSelectionStore()[partSelectionKey(k)])) seconds += duration;
+      if (Number.isFinite(duration) && duration >= 0 && (duration > 0 || savedPartSelection(k))) seconds += duration;
       else unknown += 1;
     }
     return { count, seconds, unknown };
@@ -2676,7 +3004,8 @@ av12345"></textarea>
 
   function sortDurationIndex(map) {
     const signature = [S.sort.items,S.sort.extra,S.sort.extra.length,S.sort.order,S.sort.order.length,
-      S.sort.deleted,S.sort.deleted.size,localHistoryRevision,partSelectionRevision];
+      S.sort.deleted,S.sort.deleted.size,localHistoryRevision,partSelectionRevision,
+      S.account?.mid || 0,currentFolderId()];
     if (sameDataSignature(sortDurationIndex.cache?.signature, signature)) return sortDurationIndex.cache;
     const n = S.sort.order.length, seconds = new Float64Array(n+1), unknown = new Uint32Array(n+1), count = new Uint32Array(n+1);
     const indices = new Map();
@@ -2684,7 +3013,7 @@ av12345"></textarea>
       const key = S.sort.order[i], it = map.get(key), valid = it && !it.invalid && !S.sort.deleted.has(key);
       const duration = effectiveDuration(it, key);
       indices.set(key,i); seconds[i+1] = seconds[i]; unknown[i+1] = unknown[i]; count[i+1] = count[i];
-      if (valid) { count[i+1]++; if (Number.isFinite(duration) && duration >= 0 && (duration > 0 || partSelectionStore()[partSelectionKey(key)])) seconds[i+1] += duration; else unknown[i+1]++; }
+      if (valid) { count[i+1]++; if (Number.isFinite(duration) && duration >= 0 && (duration > 0 || savedPartSelection(key))) seconds[i+1] += duration; else unknown[i+1]++; }
     }
     return sortDurationIndex.cache = {signature,seconds,unknown,count,indices};
   }
@@ -2708,8 +3037,10 @@ av12345"></textarea>
       ['page',filterAllScope()?'当前显示':'本页',cached.page],['picked','已选（跨页）',durationTotal(picked,map)]];
     const html = rows.map(([id,label,stat]) =>
       `<span data-duration="${id}" title="不含待删除和失效视频；已选时长包含其他页及筛选外的选择">${label} <b>${stat.count} 条 · ${fmtDuration(stat.seconds)}</b>${stat.unknown?`（${stat.unknown} 条时长未知）`:''}</span>`
-    ).join('') + sectionHelpHtml('duration','时长怎么算');
+    ).join('') + sectionHelpHtml('duration','时长怎么算')
+      + '<span class="part-auto" id="part-auto-status"></span>';
     if (box._summaryHtml !== html || !box.firstElementChild) { box.innerHTML = html; box._summaryHtml = html; }
+    updatePartAutoStatus();
     const cumulative = $('#dt-cumulative');
     if (cumulative) {
       const end = (base.indices.get(cumulative.dataset.key) ?? -1) + 1;
@@ -2808,7 +3139,7 @@ av12345"></textarea>
           ${it.invalid ? '<span class="ban"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.6" stroke-linecap="round"><use href="#i-ban"/></svg></span>' : ''}
           ${cact}
           ${it.cover ? `<img loading="lazy" referrerpolicy="no-referrer" src="${esc(httpsify(it.cover))}" alt="">` : '<span class="ph">🎬</span>'}
-          <span class="dur">${fmtDuration(it.duration)}</span>
+          <span class="dur" title="${esc(partBadgeHtml(k) ? '时长按已保存的分 P 选择统计；右键卡片可修改' : '右键卡片可按分 P 统计时长')}">${cardDurationHtml(k, it)}</span>
           ${bar}
         </div>
         <div class="title">${esc(it.title || '(无标题)')}</div>
@@ -2877,6 +3208,7 @@ av12345"></textarea>
     const map = itemMap(), order = S.sort.order, slice = renderSlice();
     const moved = movedKeySet(), newSet = newKeySet();
     updateDurationSummary(map);
+    partAutoSync('page');
     const entries = [];
     for (let i = slice.from; i < slice.to; i++) {
       const key = order[i], it = map.get(key);
@@ -5882,52 +6214,200 @@ av12345"></textarea>
   const ownerCache = new Map();
   const siteTagRequests = new Map();
   const ownerRequests = new Map();
-  const partsCache = new Map(), partsRequests = new Map();
+  const partsCache = new Map(), partsRequests = new Map(), partsEpoch = new Map();
+  let partDialogSeq = 0;
 
-  async function loadParts(it) {
-    const key = it.key, contextKey = partSelectionKey(key), box = $('#dt-parts');
-    if (!box || !it.bvid) return;
-    box.innerHTML = '<span class="hint">正在读取分 P…</span>';
-    try {
-      const parts = await readDetailCached(partsCache, partsRequests, it.bvid, async () => {
-        const data = await api(`/api/video/parts?bvid=${encodeURIComponent(it.bvid)}`);
-        return data.parts;
-      });
-      if (detailKey !== key || $('#dt-parts') !== box || partSelectionKey(key) !== contextKey) return;
-      const value = partSelectionStore()[contextKey];
-      const saved = value && Array.isArray(value.cids) ? value : null;
-      const selected = saved ? new Set(saved.cids) : new Set(parts.map(p => p.cid));
-      const available = new Set(parts.map(p => p.cid));
-      const missing = saved && (saved.cids.some(cid => !available.has(cid)) ||
-        (Array.isArray(saved.lengths) && saved.lengths.some(([cid, seconds]) => parts.find(p => p.cid === cid)?.duration !== seconds)));
-      if (missing) { stalePartSelections.add(partSelectionKey(key)); partSelectionRevision++; updateDurationSummary(); refreshDetailDuration(key); }
-      box.innerHTML = `${missing ? '<p class="hint">已选分 P 的列表或时长已变化，请重新选择并保存；确认前不计入时长。</p>' : ''}` +
-        `<div class="dt-parts-list">${parts.map(p => `<label><input type="checkbox" data-part-cid="${p.cid}" ${selected.has(p.cid) ? 'checked' : ''}> P${p.page} ${esc(p.title)} · ${fmtDuration(p.duration)}</label>`).join('')}</div>` +
-        '<div class="dt-parts-actions"><button class="tbtn" id="dt-parts-save">保存选择</button> <button class="tbtn" id="dt-parts-reset">恢复默认</button> <button class="tbtn" id="dt-parts-refresh">重新读取</button></div>';
-      $('#dt-parts-save').onclick = () => {
-        if (partSelectionKey(key) !== contextKey) { toast('账号或收藏夹已切换，请重新打开视频详情', 'warn'); return; }
-        const chosen = new Set([...box.querySelectorAll('[data-part-cid]:checked')].map(el => Number(el.dataset.partCid)));
-        const store = partSelectionStore();
-        const picked = parts.filter(p => chosen.has(p.cid));
-        store[partSelectionKey(key)] = {cids:[...chosen], lengths:picked.map(p => [p.cid,p.duration]), seconds:picked.reduce((sum,p) => sum+p.duration,0)};
-        queueUiSave('bilifav.partSelections', JSON.stringify(store));
-        stalePartSelections.delete(partSelectionKey(key));
-        partSelectionRevision++; updateDurationSummary(); refreshDetailDuration(key);
-        toast('已保存分 P 统计选择（仅本机）', 'ok');
-      };
-      $('#dt-parts-reset').onclick = () => {
-        if (partSelectionKey(key) !== contextKey) { toast('账号或收藏夹已切换，请重新打开视频详情', 'warn'); return; }
-        const store = partSelectionStore(); delete store[partSelectionKey(key)];
-        queueUiSave('bilifav.partSelections', JSON.stringify(store));
-        stalePartSelections.delete(partSelectionKey(key));
-        partSelectionRevision++; updateDurationSummary(); refreshDetailDuration(key);
-        loadParts(it); toast('已恢复默认时长', 'ok');
-      };
-      $('#dt-parts-refresh').onclick = () => { partsCache.delete(it.bvid); loadParts(it); };
-    } catch (err) {
-      if (detailKey === key && $('#dt-parts') === box) box.innerHTML = `<span class="hint">${esc(err.message)}</span> <button class="tbtn" id="dt-parts-retry">重试</button>`;
-      const retry = $('#dt-parts-retry'); if (retry) retry.onclick = () => loadParts(it);
+  /**
+   * 分 P 列表按需读取：同一个 bvid 同时只发一个请求。
+   * 「重新读取」会让旧响应失效，避免慢请求回来把新结果又盖掉。
+   */
+  async function readPartsCached(bvid, force = false) {
+    if (force) {
+      partsCache.delete(bvid);
+      partsRequests.delete(bvid);
+      partsEpoch.set(bvid, (partsEpoch.get(bvid) || 0) + 1);
+    } else if (partsCache.has(bvid)) {
+      return partsCache.get(bvid);
     }
+    const pending = partsRequests.get(bvid);
+    if (pending) return pending;
+    const epoch = partsEpoch.get(bvid) || 0;
+    let promise;
+    promise = Promise.resolve().then(async () => {
+      const res = await api(`/api/video/parts?bvid=${encodeURIComponent(bvid)}`);
+      if (!Array.isArray(res.parts) || !res.parts.length) throw new Error('B 站没有返回可用的分 P');
+      return res.parts;
+    }).then((value) => {
+      if ((partsEpoch.get(bvid) || 0) === epoch) partsCache.set(bvid, value);
+      return value;
+    }).finally(() => {
+      if (partsRequests.get(bvid) === promise) partsRequests.delete(bvid);
+    });
+    partsRequests.set(bvid, promise);
+    return promise;
+  }
+
+  /**
+   * 分 P 时长设置。
+   *
+   * 只在用户从卡片右键菜单点开时读**这一个视频**的分 P；不会顺手遍历收藏夹。
+   * 多 P 视频在还没保存过选择时默认只统计第 1 P，点「保存选择」才生效。
+   * 读不到时明确说读不到，统计继续沿用 B 站给的整条时长，不猜分 P 内容。
+   */
+  function openPartsDialog(key) {
+    const it = itemMap().get(key);
+    if (!it) return;
+    if (!it.bvid || Number(it.type) !== 2) {
+      toast('这个条目没有可读取的分 P 信息', 'warn', 4200);
+      return;
+    }
+    partAutoSkip(key);
+    const token = ++partDialogSeq;
+    const contextKey = partSelectionKey(key);
+    let parts = null;
+    let ready = false;
+    let loadSeq = 0;
+
+    const setActions = (on) => {
+      for (const id of ['#part-save', '#part-default', '#part-refresh']) {
+        const btn = $(id);
+        if (btn) btn.disabled = !on;
+      }
+    };
+
+    const selectedNow = () => {
+      const chosen = new Set($$('#part-dialog-body [data-part-cid]:checked')
+        .map(el => Number(el.dataset.partCid)));
+      return parts ? parts.filter(p => chosen.has(p.cid)) : [];
+    };
+
+    const updateSum = () => {
+      if (!parts) return;
+      const picked = selectedNow();
+      const node = $('#part-sum');
+      if (!node) return;
+      const seconds = picked.reduce((sum, p) => sum + p.duration, 0);
+      node.textContent = `已选 ${picked.length} / ${parts.length} P · ${fmtDuration(seconds)}`;
+    };
+
+    const commit = (chosen) => {
+      if (!ready || !parts || partSelectionKey(key) !== contextKey) {
+        toast('账号或收藏夹已切换，请重新打开分 P 设置', 'warn');
+        return;
+      }
+      const picked = parts.filter(p => chosen.has(p.cid));
+      const seconds = picked.reduce((sum, p) => sum + p.duration, 0);
+      const store = partSelectionStore();
+      store[contextKey] = {
+        cids: [...chosen],
+        lengths: picked.map(p => [p.cid, p.duration]),
+        seconds,
+        total: parts.length,
+      };
+      queueUiSave(PART_SELECTIONS_PREF, JSON.stringify(store));
+      stalePartSelections.delete(contextKey);
+      partSelectionRevision++;
+      updateDurationSummary();
+      refreshCardDuration(key);
+      refreshDetailDuration(key);
+      toast(`已保存分 P 统计选择（${picked.length} / ${parts.length} P，仅本机）`, 'ok');
+      closeModal(true);
+    };
+
+    const renderList = () => {
+      if (!parts || token !== partDialogSeq) return;
+      const raw = rawPartSelection(key);
+      const available = new Set(parts.map(p => p.cid));
+      const savedCids = raw ? raw.cids.map(Number).filter(cid => Number.isFinite(cid)) : [];
+      const missing = raw ? savedCids.some(cid => !available.has(cid)) : false;
+      const changed = raw && Array.isArray(raw.lengths)
+        ? raw.lengths.some(([cid, seconds]) => {
+            const part = parts.find(p => p.cid === Number(cid));
+            return part && Number(part.duration) !== Number(seconds);
+          })
+        : false;
+      const stale = missing || changed;
+      if (stale && !stalePartSelections.has(contextKey)) {
+        stalePartSelections.add(contextKey);
+        partSelectionRevision++;
+        updateDurationSummary();
+        refreshCardDuration(key);
+        refreshDetailDuration(key);
+      } else if (!stale && stalePartSelections.has(contextKey)) {
+        // 分 P 列表又回到保存时的样子：旧记录重新可用，不必逼用户再点一次保存。
+        stalePartSelections.delete(contextKey);
+        partSelectionRevision++;
+        updateDurationSummary();
+        refreshCardDuration(key);
+        refreshDetailDuration(key);
+      }
+      let selected;
+      if (raw) selected = new Set(savedCids.filter(cid => available.has(cid)));
+      else {
+        const first = parts.find(p => p.page === 1) || parts[0];
+        selected = new Set(first ? [first.cid] : []);
+      }
+      const box = $('#part-dialog-body');
+      if (!box) return;
+      box.innerHTML = `${stale ? '<p class="hint">已选分 P 的列表或时长已变化，确认前不计入时长。请重新勾选后保存。</p>' : ''}`
+        + (raw ? '' : '<p class="hint">默认只统计第 1 P；点「保存选择」后才会改变统计结果。</p>')
+        + (parts.length === 1 ? '<p class="hint">这个视频只有 1 个 P，整条时长就是这一 P。</p>' : '')
+        + `<div class="part-list">${parts.map(p => `<label class="part-row">`
+          + `<input type="checkbox" data-part-cid="${p.cid}" ${selected.has(p.cid) ? 'checked' : ''}>`
+          + `<span class="part-page">P${p.page}</span>`
+          + `<span class="part-title">${esc(p.title || '（无标题）')}</span>`
+          + `<span class="part-dur">${fmtDuration(p.duration)}</span></label>`).join('')}</div>`
+        + '<p class="hint" id="part-sum"></p>';
+      $$('#part-dialog-body [data-part-cid]').forEach(input => input.addEventListener('change', updateSum));
+      updateSum();
+      setActions(true);
+    };
+
+    const load = async (refresh) => {
+      if (token !== partDialogSeq) return;
+      const seq = ++loadSeq;
+      ready = false;
+      setActions(false);
+      const box = $('#part-dialog-body');
+      if (box) box.innerHTML = `<p class="hint">正在读取「${esc(it.title || key)}」的分 P…</p>`;
+      try {
+        const data = await readPartsCached(it.bvid, !!refresh);
+        if (seq !== loadSeq || token !== partDialogSeq || !$('#part-dialog-body')) return;
+        if (!Array.isArray(data) || !data.length) throw new Error('B 站没有返回可用的分 P');
+        parts = data;
+        ready = true;
+        renderList();
+      } catch (err) {
+        if (seq !== loadSeq || token !== partDialogSeq) return;
+        const box2 = $('#part-dialog-body');
+        if (!box2) return;
+        ready = false;
+        setActions(false);
+        box2.innerHTML = `<p class="hint">无法取得分 P 信息：${esc(err.message || '读取失败')}</p>`
+          + '<p class="hint">没有读到分 P 时，多 P 视频时长显示未知；可稍后重试。</p>'
+          + '<button class="tbtn" id="part-retry">重试</button>';
+        const retry = $('#part-retry');
+        if (retry) retry.onclick = () => load(true);
+      }
+    };
+
+    openModal({
+      title: '分 P 时长统计',
+      desc: '多 P 视频默认只统计第 1 P；可在这里选择参与统计的分 P，'
+        + '保存后生效；这份选择只影响本机时长统计，不会修改 B 站。',
+      body: '<div id="part-dialog-body"></div>',
+      buttons: [
+        { id: 'part-save', text: '保存选择', kind: 'solid', onClick: () => commit(new Set(selectedNow().map(p => p.cid))) },
+        {
+          id: 'part-default', text: '恢复默认（仅第 1 P）', kind: 'plain',
+          onClick: () => { const first = parts && (parts.find(p => p.page === 1) || parts[0]); commit(new Set(first ? [first.cid] : [])); },
+        },
+        { id: 'part-refresh', text: '重新读取', kind: 'plain', onClick: () => load(true) },
+        { id: 'part-close', text: '关闭', kind: 'plain', onClick: () => closeModal(false) },
+      ],
+    });
+    setActions(false);
+    load(false);
   }
 
   // 同一资源尚未读完时共享 Promise，成功后走缓存；失败不长期缓存。
@@ -6031,11 +6511,11 @@ av12345"></textarea>
         <dt>收藏日期</dt><dd>${fmtDay(it.fav_time)}</dd>
         <dt>视频时长</dt><dd>${fmtDuration(it.duration)}</dd>
         <dt>统计时长</dt><dd id="dt-stat-duration">${Number.isFinite(effectiveDuration(it, key)) ? fmtDuration(effectiveDuration(it, key)) : '待确认'}</dd>
+        <dt>分 P 统计</dt><dd id="dt-part-count">${esc(detailPartStatus(key))}</dd>
         <dt title="按完整清单顺序计算，包含本条，不含待删除和失效视频">累计至此</dt><dd id="dt-cumulative" data-key="${esc(key)}"></dd>
         <dt>播放量</dt><dd>${fmtNum(it.play)}</dd>
         <dt>弹幕量</dt><dd>${fmtNum(it.danmaku)}</dd>
       </dl>
-      <div class="dt-sec"><b>分 P 时长</b><div id="dt-parts">${it.bvid && Number(it.type) === 2 ? '<button class="tbtn" id="dt-parts-load">查看并选择分 P</button><p class="hint">按需读取；选择只影响本机时长统计。</p>' : '<span class="hint">当前条目暂不支持读取分 P。</span>'}</div></div>
       <div class="dt-sec">
         <b>站内标签</b>
         <div class="dt-tags" id="dt-site-tags"><span class="hint">读取中…</span></div>
@@ -6062,7 +6542,6 @@ av12345"></textarea>
     updateDurationSummary();
 
     renderDetailMine(key);
-    if ($('#dt-parts-load')) $('#dt-parts-load').onclick = () => loadParts(it);
     // 已缓存资料立即显示；尚未读取的资料只在当前卡片停留后追加请求。
     const bvid = it.bvid || it.key;
     if (siteTagCache.has(bvid)) renderSiteTags($('#dt-site-tags'), siteTagCache.get(bvid));
@@ -6738,7 +7217,10 @@ av12345"></textarea>
       <div class="cm-item" data-tag-new="1">＋ 新建标签并贴上…</div>
       ${S.tags.length ? '<div class="cm-item muted" data-tag-manage="1">管理标签…</div>' : ''}
       ${mine.size ? '<div class="cm-item muted" data-tag-clear="1">清掉这个视频的标签</div>' : ''}
-      <div class="cm-sep"></div>${clipboardMenuHtml()}${pagePickerHtml(key)}${directMenuHtml()}
+      <div class="cm-sep"></div>${clipboardMenuHtml()}${pagePickerHtml(key)}
+      <div class="cm-sep"></div><div class="cm-sub">时长统计 · 本机</div>
+      <div class="cm-item" data-part-config="1">${partMenuLabel(key)}</div>
+      ${directMenuHtml()}
       <div class="cm-sep"></div><div class="cm-sub">链接与打开</div>
       <div class="cm-item" data-copy-link="1">复制视频链接</div>
       <div class="cm-item" data-open-link="1">在浏览器里打开</div>`;
@@ -6889,6 +7371,14 @@ av12345"></textarea>
       return;
     }
     if (el.dataset.tagManage) { closeCtxMenu(); openTagManager(); return; }
+
+    // ---- 单条：分 P 时长统计（只读这一个视频的分 P）----
+    if (el.dataset.partConfig !== undefined) {
+      closeCtxMenu();
+      if (wasBatch) { toast('分 P 统计按单个视频设置，请先退出多选再右键', 'info', 4200); return; }
+      if (key) openPartsDialog(key);
+      return;
+    }
 
     // ---- 单条：贴 / 撕、清掉、复制链接 ----
     if (!key) return;

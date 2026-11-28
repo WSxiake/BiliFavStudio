@@ -9,7 +9,7 @@
 
 ## 功能
 
-- **浏览**：按标题、UP 主、收藏日期和自建标签筛选，查看页内及选中视频的总时长。
+- **浏览**：按标题、UP 主、收藏日期和自建标签筛选，查看页内及选中视频的总时长；右键卡片可按需选择参与统计的分 P。
 - **整理**：拖动插入或交换、多选、复制/剪切/粘贴、排序、标记增删，确认后提交到 B 站。
 - **本地保存**：自动草稿、Ctrl+S、撤销/重做和操作历史；「保存整理」先存到本机，线上修改通过「提交改动」执行。
 - **搬运**：将公开收藏夹的视频收藏到自己的收藏夹，支持进度保存、暂停和恢复。
@@ -58,10 +58,10 @@ python -m pip install -r requirements-dev.txt
 powershell -ExecutionPolicy Bypass -File tools/build_windows.ps1
 ```
 
-桌面程序输出到 `dist_new/build-编号/BiliFav Studio/`，每次构建使用新目录；发布包输出到 `release/v1.2.0/`。安装包使用 Windows 自带的 .NET Framework 编译器构建。运行数据与检查输出不参与打包。
+桌面程序输出到 `dist_new/build-编号/BiliFav Studio/`，每次构建使用新目录；发布包输出到 `release/v2.0.0/`。安装包使用 Windows 自带的 .NET Framework 编译器构建。运行数据与检查输出不参与打包。
 
 ## 版本与发布
 
-当前版本为 **v1.2.0**。发布页提供 Windows 安装包及免安装 ZIP；仓库保留程序源码、教程、检查和构建工具。
+当前版本为 **v2.0.0**。发布页提供 Windows 安装包及免安装 ZIP；仓库保留程序源码、教程、检查和构建工具。
 
 [版本说明](CHANGELOG.md)

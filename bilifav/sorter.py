@@ -82,6 +82,9 @@ def normalize_item(raw: Dict[str, Any]) -> Dict[str, Any]:
         "upper_info": {"mid": _num(upper.get("mid")), "name": upper_name,
                        "face": str(upper.get("face") or "")},
         "duration": _num(raw.get("duration")),
+        # 收藏夹接口的 page 是分P数；1 表示单P，>1 才是多P。
+        # 这里只记数量，第1P的准确时长仍要按需读取 view 接口。
+        "parts": _num(raw.get("page")),
         "pubtime": _num(raw.get("pubtime")) or _num(raw.get("ctime")),
         "fav_time": _num(raw.get("fav_time")),
         "play": _num(cnt.get("play")),

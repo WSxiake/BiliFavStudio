@@ -1,6 +1,6 @@
 // Isolated API fixture. No account login, remote request or user data is used.
 const folders = [{media_id:9527,title:'Fixture folder',count:6}];
-const items = Array.from({length:6},(_,i)=>({key:`${i+1}:2`,avid:i+1,type:2,title:`Fixture ${i+1}`,upper:'Fixture UP',duration:60}));
+const items = Array.from({length:6},(_,i)=>({key:`${i+1}:2`,avid:i+1,type:2,title:`Fixture ${i+1}`,upper:'Fixture UP',duration:60,parts:1}));
 const prefs = {ui:{},shortcuts:{},folder_order:null};
 window.fetch = async (url,opts={}) => {
   const route=new URL(url,location.href).pathname;

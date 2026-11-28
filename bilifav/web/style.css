@@ -460,6 +460,15 @@ body {
   font-size: 9.5px; color: var(--on-dark);
   letter-spacing: .3px;
 }
+/* 左下角时长后面的「已统计 1/5 P」角标 */
+.card .thumb .dur .pcount {
+  display: inline-block;
+  margin-left: 4px;
+  padding-left: 4px;
+  border-left: 1px solid rgba(255, 255, 255, .5);
+  font-style: normal;
+  letter-spacing: 0;
+}
 
 /* 封面右上角的快捷按钮（删除 / 不删了 / 放弃新增）：平时压着，鼠标上来才亮 */
 .card .thumb .cact {
@@ -4432,9 +4441,26 @@ body.sort-editing .titlebar .section-help { color: var(--active-fg); }
 /* 标签本身不许被压缩 —— 宁可滚动，也不要把字挤成省略号 */
 .page[data-page="sort"] .tabs > .tab,
 .page[data-page="sort"] .tabs .tag-tabs > .tab { flex: none; }
-.dt-parts-list { display: grid; gap: 6px; max-height: 220px; overflow: auto; margin: 8px 0; }
-.dt-parts-list label { display: flex; align-items: flex-start; gap: 6px; line-height: 1.5; overflow-wrap: anywhere; }
-.dt-parts-list input { flex: none; margin-top: 3px; }
+/* 分 P 时长设置弹窗 */
+.part-list { display: grid; gap: 6px; max-height: 300px; overflow: auto; margin: 10px 0; }
+.part-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px;
+  border: 1.5px solid var(--line); border-radius: 3px;
+  background: var(--paper);
+  cursor: pointer;
+  line-height: 1.45;
+}
+.part-row:hover { border-color: var(--blue-2); background: var(--blue-4); }
+.part-row input { flex: none; margin: 0; }
+.part-row .part-page { flex: none; font-size: 11px; font-weight: 600; color: var(--navy); }
+.part-row .part-title {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; color: var(--txt-d);
+}
+.part-row .part-dur { flex: none; font-size: 11px; color: var(--txt-m); }
+/* 「添加视频」结果弹窗也在用这组按钮排版 */
 .dt-parts-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .add-import-item { display: flex; align-items: flex-start; gap: 7px; padding: 6px; line-height: 1.4; }
 .add-import-item input { flex: none; margin-top: 3px; }
