@@ -87,6 +87,13 @@ class NewFeatures(unittest.TestCase):
             rows=updater.recent('1.12.0')
         self.assertEqual(len(rows),1); self.assertTrue(rows[0]['downgrade']); self.assertEqual(rows[0]['notes'],'更新说明')
 
+    def test_update_check_returns_version_string_not_release_flag(self):
+        with patch.object(updater, 'latest', return_value={'version':'v1.13','current':False,'available':True}):
+            result = server.api_update_check({}, {})
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['current'], server.__version__)
+        self.assertIsInstance(result['current'], str)
+
     def test_downgrade_requires_explicit_confirmation(self):
         info={'version':'v1.1','current':False,'can_install':True,'downgrade':True}
         with patch('sys.frozen',True,create=True), patch.object(updater,'recent',return_value=[info]), patch.object(updater,'download') as download:

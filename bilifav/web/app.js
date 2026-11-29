@@ -9110,7 +9110,7 @@ av12345"></textarea>
     $('#update-status').textContent = '正在检查…';
     try {
       const info = await api('/api/update/check'); updateInfo = info;
-      $('#about-version').textContent = `BiliFav Studio v${info.current.replace(/\.0$/, '')}`;
+      if (typeof info.current === 'string') $('#about-version').textContent = `BiliFav Studio v${info.current.replace(/\.0$/, '')}`;
       $('#update-status').textContent = info.available ? `发现新版本 ${info.version}${info.can_install ? '' : '（暂不支持自动更新）'}` : '已经是最新版';
       $('#update-install').classList.toggle('hidden', !(info.available && info.can_install));
       $('#update-badge').classList.toggle('hidden', !info.available);

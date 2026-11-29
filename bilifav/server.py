@@ -2193,7 +2193,7 @@ def api_update_check(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, A
     from . import updater
     try:
         result = updater.latest(__version__)
-        return {'ok': True, 'current': __version__, **result}
+        return {'ok': True, **result, 'current': __version__}
     except Exception:
         return {'ok': False, 'error': '无法检查 GitHub 更新，请检查网络后重试'}
 
