@@ -18,6 +18,8 @@ import mimetypes
 import os
 import re
 import secrets
+import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -39,7 +41,7 @@ from .api import (
     NotLoggedInError,
     RiskControlError,
 )
-from .engine import CopyEngine, CopyOptions
+from .engine import CopyEngine, CopyOptions, UpCopyEngine
 from .paths import (
     cache_dir,
     data_root,
@@ -678,6 +680,52 @@ def api_import_sources(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str,
         return {"ok": False, "error": "不支持的来源"}
     except Exception as exc:
         return {"ok": False, "error": friendly_error(exc)}
+
+
+def api_watchlater_remove(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
+    if require_login():
+        return need_login_payload()
+    try:
+        raw = body.get('aids')
+        if not isinstance(raw, list) or not raw or len(raw) > 1000:
+            raise ValueError()
+        ids = [int(x) for x in raw]
+        if any(x <= 0 for x in ids) or len(set(ids)) != len(ids):
+            raise ValueError()
+    except (ValueError, TypeError):
+        return {'ok': False, 'error': '请选择有效的视频'}
+
+    class Controller:
+        def __init__(self):
+            self.flag = threading.Event()
+        def stop(self):
+            self.flag.set()
+
+    def work(hub: TaskHub) -> Dict[str, Any]:
+        controller = Controller()
+        hub.attach(controller)
+        CTX.client.set_cancel(controller.flag)
+        done = 0
+        try:
+            current = {int(x.get('aid') or 0) for x in CTX.client.toview_list() if isinstance(x, dict)}
+            if not set(ids).issubset(current):
+                return {'ok': False, 'reason': 'changed', 'message': '列表已变化，请重新读取后再操作'}
+            for aid in ids:
+                if controller.flag.is_set():
+                    raise Cancelled()
+                CTX.client.toview_remove(aid)
+                done += 1
+                hub.emit({'type': 'progress', 'done': done, 'total': len(ids)})
+                hub.log(f'已移除 {done} / {len(ids)}')
+            return {'ok': True, 'reason': 'finished', 'message': f'已从稍后再看移除 {done} 条，请刷新列表'}
+        except Exception as exc:
+            return {'ok': False, 'reason': 'cancelled' if isinstance(exc, Cancelled) else 'error',
+                    'message': f'已移除 {done} 条，其余未确认：{friendly_error(exc)}。请刷新列表后检查。'}
+        finally:
+            CTX.client.set_cancel(None)
+
+    ok, msg = HUB.start('watchlater', '移除稍后再看', work)
+    return {'ok': ok, 'message': msg} if ok else {'ok': False, 'error': msg}
 
 
 def api_video_tags(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
@@ -1790,11 +1838,16 @@ def api_copy_start(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any
     if err:
         return need_login_payload()
 
+    source_kind = str(body.get('source_kind') or 'folder')
+    if source_kind not in ('folder', 'up'):
+        return {'ok': False, 'error': '来源类型不正确'}
     source_id = int(body.get("source_media_id") or 0)
     target_id = int(body.get("target_media_id") or 0)
     if not source_id or not target_id:
         return {"ok": False, "error": "源收藏夹和目标收藏夹都得选好"}
-    if source_id == target_id:
+    if source_id < 1 or target_id < 1:
+        return {'ok': False, 'error': '来源或目标编号不正确'}
+    if source_kind == 'folder' and source_id == target_id:
         return {"ok": False, "error": "源和目标撞在同一个收藏夹上了，换一个吧"}
 
     options = body.get("options") or {}
@@ -1822,38 +1875,44 @@ def api_copy_start(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any
         if not account.get("is_login"):
             return need_login_payload()
         my_mid = int(account["mid"])
-        src_info = CTX.client.fav_folder_info(source_id)
+        src_info = CTX.client.fav_folder_info(source_id) if source_kind == 'folder' else None
         tgt_info = CTX.client.fav_folder_info(target_id)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": friendly_error(exc)}
 
-    if not src_info:
+    if source_kind == 'folder' and not src_info:
         return {"ok": False, "error": "源收藏夹读不到，检查一下 ID"}
     if not tgt_info:
         return {"ok": False, "error": "目标收藏夹读不到，它得是你自己账号下的收藏夹"}
     if int(tgt_info.get("mid") or 0) != my_mid:
         return {"ok": False, "error": "目标收藏夹不是你的，只能往自己的收藏夹里搬"}
 
-    source = _folder_brief(src_info)
+    source = _folder_brief(src_info) if source_kind == 'folder' else {
+        'media_id': -source_id, 'uid': source_id, 'title': f'UP 主 {source_id} 的全部投稿', 'media_count': 0}
     target = _folder_brief(tgt_info)
-    state_path = CopyState.state_path_for(state_dir(), source_id, target_id)
+    state_path = (state_dir() / f'up{source_id}_to_dst{target_id}.json') if source_kind == 'up' else CopyState.state_path_for(state_dir(), source_id, target_id)
 
     def work(hub: TaskHub) -> Dict[str, Any]:
         hub.log(f"要把「{source['title']}」里的内容搬到你的「{target['title']}」")
         hub.update_extra(source=source, target=target)
         state = CopyState.load_or_new(state_path, source, target, my_mid)
         summary = state.summary()
+        if source_kind == 'up' and state.data['index'].get('complete') and not summary['remaining']:
+            # A completed run must not hide videos published since that run.
+            state = CopyState.new(state_path, source, target, my_mid)
+            summary = state.summary()
         if summary["total"]:
             hub.log(
                 f"发现上次的进度：清单 {summary['total']} 条，"
                 f"已完成 {summary['done'] + summary['duplicate'] + summary['invalid']} 条，"
                 f"剩余 {summary['remaining']} 条，接着跑"
             )
-        engine = CopyEngine(CTX.client, state, opts, emit=hub.emit)
+        engine = (UpCopyEngine if source_kind == 'up' else CopyEngine)(CTX.client, state, opts, emit=hub.emit)
         hub.attach(engine)
         try:
             reason = engine.run()
         finally:
+            CTX.client.set_cancel(None)
             clear_folder_cache(target_id)
         ok = reason == "finished"
         hub.update_extra(stats=state.summary(), state_file=str(state_path.name))
@@ -2128,6 +2187,45 @@ def api_task_control(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, A
 # ---------------- 诊断 / 杂项 ----------------
 def api_system_theme(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
     return system_theme()
+
+
+def api_update_check(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
+    from . import updater
+    try:
+        result = updater.latest(__version__)
+        return {'ok': True, 'current': __version__, **result}
+    except Exception:
+        return {'ok': False, 'error': '无法检查 GitHub 更新，请检查网络后重试'}
+
+
+def api_open_project(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        return {'ok': bool(webbrowser.open('https://github.com/WSxiake/BiliFavStudio'))}
+    except Exception:
+        return {'ok': False, 'error': '无法打开浏览器'}
+
+
+def api_update_install(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
+    from . import updater
+    if not getattr(sys, 'frozen', False):
+        return {'ok': False, 'error': '源码运行模式不能自动更新'}
+    if HUB.busy:
+        return {'ok': False, 'error': '当前有任务正在运行，请先结束任务'}
+    try:
+        info = updater.latest(__version__)
+        if not info['available'] or not info['can_install']:
+            return {'ok': False, 'error': '没有可安全安装的新版本'}
+        if body.get('version') != info['version']:
+            return {'ok': False, 'error': '发布版本已变化，请重新检查'}
+        package = updater.download(info, data_root() / 'updates')
+        subprocess.Popen([str(package), '--update-wait', str(Path(sys.executable).resolve().parent), str(os.getpid())], close_fds=True)
+        # Give the HTTP response time to reach the window before exiting.
+        timer = threading.Timer(1.5, lambda: os._exit(0))
+        timer.daemon = True
+        timer.start()
+        return {'ok': True, 'message': '下载校验完成，软件即将退出并更新'}
+    except Exception as exc:
+        return {'ok': False, 'error': f'更新准备失败：{exc}'}
 
 
 def api_health(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
@@ -2435,6 +2533,7 @@ ROUTES: Dict[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = 
     "/api/video/info": api_video_info,
     "/api/video/parts": api_video_parts,
     "/api/import/sources": api_import_sources,
+    "/api/watchlater/remove": api_watchlater_remove,
     "/api/copy/start": api_copy_start,
     "/api/sort/apply": api_sort_apply,
     "/api/sort/rollback": api_sort_rollback,
@@ -2444,6 +2543,9 @@ ROUTES: Dict[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = 
     "/api/task/control": api_task_control,
     "/api/health": api_health,
     "/api/system/theme": api_system_theme,
+    "/api/update/check": api_update_check,
+    "/api/update/install": api_update_install,
+    "/api/open-project": api_open_project,
     "/api/tasks": api_exports,
     "/api/export/csv": api_export_csv,
 }
@@ -2454,7 +2556,7 @@ GET_ONLY = {"/api/account", "/api/login/qr", "/api/login/qr/poll", "/api/folder/
             "/api/folders/mine", "/api/task/status", "/api/health", "/api/tasks",
             "/api/up/search", "/api/up/folders", "/api/video/search", "/api/video/tags",
             "/api/video/info", "/api/video/parts", "/api/import/sources", "/api/draft/load", "/api/prefs",
-            "/api/sort/strategies", "/api/system/theme"}
+            "/api/sort/strategies", "/api/system/theme", "/api/update/check"}
 
 
 # ==========================================================================

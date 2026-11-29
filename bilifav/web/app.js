@@ -800,6 +800,7 @@
         <div class="meta-line"><span>UID ${u.mid}</span><span>${fmtNum(u.fans)} 粉丝</span></div>
         ${u.sign ? `<div class="sign">${esc(u.sign)}</div>` : ''}
       </div>
+      <button class="tbtn" type="button" data-up-submissions="${u.mid}">选择全部投稿</button>
       <span class="up-folder-go" style="color:var(--blue);font-size:11px;flex:none">看他收藏夹 →</span>
     </div>`;
   }
@@ -859,6 +860,15 @@
   $('#up-btn').addEventListener('click', doUpSearch);
   $('#up-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') doUpSearch(); });
   $('#up-result').addEventListener('click', (e) => {
+    const submissions = e.target.closest && e.target.closest('[data-up-submissions]');
+    if (submissions) {
+      const u = upUsers.find(x => x.mid === Number(submissions.dataset.upSubmissions));
+      if (!u) return;
+      S.copy.source = {kind:'up', media_id:u.mid, title:`${u.name || `UID ${u.mid}`} 的全部投稿`, count:null};
+      $('#copy-src-result').innerHTML = `<div class="src-result"><div class="src-thumb">🎬</div><div class="src-txt"><b>${esc(S.copy.source.title)}</b><span>开始后读取投稿，遇到变化会停止</span></div><span class="tag-ok">已选择</span></div>`;
+      updateCopySummary();
+      return;
+    }
     const card = e.target.closest && e.target.closest('[data-up]');
     if (card) {
       const u = upUsers.find((x) => x.mid === Number(card.dataset.up));
@@ -916,9 +926,11 @@
     const tgt = S.folders.find((f) => f.media_id === S.copy.target);
     const btn = $('#copy-start');
     const box = $('#copy-summary');
+    $('#copy-opt-type').disabled = src?.kind === 'up';
+    $('#copy-opt-order').disabled = src?.kind === 'up';
     if (src && tgt) {
       btn.disabled = false;
-      box.innerHTML = `准备把 <b>${esc(src.title)}</b>（${src.count} 条）搬进 <b>${esc(tgt.title)}</b>`;
+      box.innerHTML = `准备把 <b>${esc(src.title)}</b>${src.count == null ? '' : `（${src.count} 条）`}搬进 <b>${esc(tgt.title)}</b>`;
     } else {
       btn.disabled = true;
       box.textContent = !src ? '还没选源收藏夹' : '还没选目标收藏夹';
@@ -942,6 +954,7 @@
     try {
       await api('/api/copy/start', {
         source_media_id: src.media_id,
+        source_kind: src.kind === 'up' ? 'up' : 'folder',
         target_media_id: tgt.media_id,
         options: {
           content_type: Number($('#copy-opt-type').value),
@@ -954,6 +967,46 @@
       toast('搬起来了！右上角「任务」里能看进度～', 'ok');
       resetTaskView();
       toggleTaskPop(true);
+    } catch (err) { toast(err.message, 'err', 6000); }
+  });
+
+  /* 稍后再看：筛选只影响显示；确认后逐条写入 B 站。 */
+  let laterRows = [], laterSelected = new Set(), laterReady = false;
+  function renderLater() {
+    const q = ($('#watchlater-filter').value || '').trim().toLowerCase();
+    const visible = laterRows.filter(v => `${v.title} ${v.upper}`.toLowerCase().includes(q));
+    $('#watchlater-summary').textContent = `显示 ${visible.length} / ${laterRows.length} 条，已选 ${laterSelected.size} 条。筛选不会改变 B 站顺序。`;
+    $('#watchlater-list').innerHTML = visible.map(v => `<label class="add-import-item"><input type="checkbox" data-later-aid="${Number(v.avid)}" ${laterSelected.has(Number(v.avid)) ? 'checked' : ''}> <span>${esc(v.title || '(无标题)')} · ${esc(v.upper || '未知 UP')} · ${fmtDuration(v.duration)}</span></label>`).join('') || '<div class="hint">没有符合条件的视频</div>';
+  }
+  $('#watchlater-read').addEventListener('click', async () => {
+    if (!await requireLogin()) return;
+    try {
+      const data = await api('/api/import/sources?kind=later');
+      laterRows = data.items || []; laterSelected = new Set(); laterReady = true; renderLater();
+      if (data.skipped || laterRows.length !== data.total) toast('部分条目未读取，请核对 B 站列表', 'warn', 6000);
+    } catch (err) { toast(err.message, 'err', 6000); }
+  });
+  $('#watchlater-filter').addEventListener('input', renderLater);
+  $('#watchlater-list').addEventListener('change', e => {
+    const el = e.target.closest('[data-later-aid]'); if (!el) return;
+    const id = Number(el.dataset.laterAid); if (el.checked) laterSelected.add(id); else laterSelected.delete(id);
+    renderLater();
+  });
+  $('#watchlater-select').addEventListener('click', () => {
+    const inputs = [...$('#watchlater-list').querySelectorAll('[data-later-aid]')];
+    const select = inputs.some(el => !laterSelected.has(Number(el.dataset.laterAid)));
+    inputs.forEach(el => { const id = Number(el.dataset.laterAid); if (select) laterSelected.add(id); else laterSelected.delete(id); });
+    renderLater();
+  });
+  $('#watchlater-remove').addEventListener('click', async () => {
+    if (!laterReady || !laterSelected.size) { toast('请先读取列表并选择视频', 'warn'); return; }
+    const ids = [...laterSelected];
+    if (!await confirmBox('从稍后再看移除', `将从 B 站的稍后再看中移除选中的 ${ids.length} 条，包含当前筛选条件以外已选的条目。确定继续吗？`, '确认移除')) return;
+    try {
+      await api('/api/watchlater/remove', {aids:ids});
+      laterReady = false; laterSelected.clear();
+      toast('已开始移除，可在「任务」查看进度；完成后请重新读取列表', 'info', 6000);
+      resetTaskView(); toggleTaskPop(true);
     } catch (err) { toast(err.message, 'err', 6000); }
   });
 
@@ -1720,7 +1773,8 @@ av12345"></textarea>
     theme: focusStep('menu', '#appear-btn', '选择主题色', '点调色盘按钮，打开主题色设置。'),
     skin: focusStep(null, '#top-skin', '切换白天与夜晚', '点这个按钮切换界面的明暗。它可以与已经选择的主题色搭配使用。'),
     history: focusStep('menu', '#history-panel > .panel-h', '展开任务记录', '点这一行，查看本机保存的搬运任务记录。'),
-    historyList: focusStep('menu', '#history-body', '查看任务存档', '这里显示已保存的搬运进度。可按记录提供的操作继续任务，继续时会实际写入 B 站。', { fold: 'history-panel' }),
+    watchlater: focusStep('menu', '#watchlater-panel > .panel-h', '管理稍后再看', '展开后读取 B 站稍后再看，筛选并勾选视频，确认后可批量移除。筛选不改变线上顺序。'),
+    historyList: focusStep('menu', '#history-body', '查看任务存档', '这里显示已保存的搬运进度，并可导出 CSV。重新选择相同来源和目标开始搬运，可以继续未完成的任务。', { fold: 'history-panel' }),
     keys: focusStep('menu', '#keys-panel > .panel-h', '展开快捷键', '点这一行，查看各个功能当前使用的快捷键。'),
     keyEdit: focusStep('menu', '#keys-body', '修改一个快捷键', '在这组键位中点要修改的按钮，再按新的组合键。带锁的 Esc 和固定 Ctrl+C/X/V 不可占用；同一作用域的冲突会拒绝保存。', { fold: 'keys-panel' }),
     keyReset: focusStep('menu', '#keys-reset', '恢复默认键位', '这个按钮会将自定义快捷键恢复为默认设置。', { fold: 'keys-panel' }),
@@ -1786,6 +1840,7 @@ av12345"></textarea>
     sourceRead: focusStep('copy', '#copy-src-btn', '读取源收藏夹', '填写来源后点「读取」，查看识别到的收藏夹与预览。读取不会开始搬运。'),
     upInput: focusStep('copy', '#up-input', '按 UP 主查找来源', '也可以在这里填写 UP 主 UID 或昵称。'),
     upRead: focusStep('copy', '#up-btn', '查找 UP 主的公开收藏夹', '填写 UID 或昵称后，点「找 UP 主」查找可用来源。'),
+    upPosts: focusStep('copy', '#up-input', '搬运 UP 主投稿', '填写 UID 或昵称，点「找 UP 主」，再在结果里点「选择全部投稿」，选择目标收藏夹后开始搬运。'),
     target: focusStep('copy', '#copy-tgt-list', '选择目标收藏夹', '在这一区选择自己账号下的收藏夹，确认视频将收藏到哪里。'),
     targetNew: focusStep('copy', '#copy-tgt-new', '新建目标收藏夹', '需要空收藏夹时，点「新建」并核对创建信息。'),
     copyType: focusStep('copy', '#copy-opt-type', '选择搬运范围', '这里决定搬运视频、音频、合集或全部内容。'),
@@ -1807,10 +1862,10 @@ av12345"></textarea>
   for (const [id, step] of Object.entries(TUTORIAL_STEPS)) step[2].id = id;
   const focusSteps = (...ids) => ids.map(id => TUTORIAL_STEPS[id]);
   const TUTORIALS = {
-    menu: { title: '菜单 · 使用教程', steps: focusSteps('account', 'browse', 'copyNav', 'tasksOpen', 'theme', 'skin', 'history', 'keys', 'data') },
+    menu: { title: '菜单 · 使用教程', steps: focusSteps('account', 'browse', 'copyNav', 'tasksOpen', 'theme', 'skin', 'watchlater', 'history', 'keys', 'data') },
     // 页面教程讲主要路径；独立控件的细节放在所在板块的问号里。
     sort: { title: '浏览与整理 · 使用教程', steps: focusSteps('foldersOpen', 'detailOpen', 'search', 'tagsOpen', 'multi', 'pagesOpen', 'preview', 'sortChips', 'add', 'delete', 'save', 'submit', 'export') },
-    copy: { title: '搬运收藏夹 · 使用教程', steps: focusSteps('sourceInput', 'sourceRead', 'target', 'copyType', 'copyOrder', 'copyDelay', 'copyPrescan', 'copyInvalid', 'copyStart', 'tasksOpen', 'history') },
+    copy: { title: '搬运收藏夹 · 使用教程', steps: focusSteps('sourceInput', 'sourceRead', 'upPosts', 'target', 'copyType', 'copyOrder', 'copyDelay', 'copyPrescan', 'copyInvalid', 'copyStart', 'tasksOpen', 'history') },
     login: { title: '登录 · 使用教程', steps: focusSteps('qr', 'qrRefresh', 'cookieOpen', 'cookieInput', 'cookieSubmit') },
   };
   const HELP_TOPICS = {
@@ -8032,6 +8087,8 @@ av12345"></textarea>
   $('#menu-open-datadir').addEventListener('click', async () => {
     try {
       const h = await api('/api/health');
+      $('#about-version').textContent = `BiliFav Studio v${h.version || '未知'}`;
+      if (h.version) $('#top-version').textContent = `v${h.version}`;
       toast('数据目录：' + (h.data_dir || h.state_dir), 'info', 8000);
     } catch (_) {}
   });
@@ -9006,6 +9063,36 @@ av12345"></textarea>
 
   $('#acct-login').addEventListener('click', () => go('login'));
 
+  let updateInfo = null, updateChecking = false;
+  async function checkUpdates(manual = false) {
+    if (updateChecking) return;
+    updateChecking = true;
+    $('#update-status').textContent = '正在检查…';
+    try {
+      const info = await api('/api/update/check'); updateInfo = info;
+      $('#about-version').textContent = `BiliFav Studio v${info.current}`;
+      $('#update-status').textContent = info.available ? `发现新版本 ${info.version}${info.can_install ? '' : '（暂不支持自动更新）'}` : '已经是最新版';
+      $('#update-install').classList.toggle('hidden', !(info.available && info.can_install));
+      if (info.available) toast(`发现新版本 ${info.version}，可在菜单「关于」中查看`, 'info', 9000);
+      else if (manual) toast('已经是最新版', 'ok');
+    } catch (err) {
+      $('#update-status').textContent = '暂时无法检查更新';
+      if (manual) toast(err.message, 'warn', 6000);
+    } finally { updateChecking = false; }
+  }
+  $('#update-check').addEventListener('click', () => checkUpdates(true));
+  $('#about-github').addEventListener('click', async () => { try { await api('/api/open-project', {}); } catch (err) { toast(err.message, 'err'); } });
+  $('#update-install').addEventListener('click', async () => {
+    if (!updateInfo?.available || !updateInfo.can_install) return;
+    if (S.task.busy) { toast('请先结束当前任务', 'warn'); return; }
+    if (!await confirmBox('更新 BiliFav Studio', `将下载并校验 ${esc(updateInfo.version)}，保存草稿后关闭软件并更新。登录信息和数据会保留。`, '下载并更新')) return;
+    if (!await saveDraftNow()) { toast('草稿未能保存，请先处理后再更新', 'err', 6000); return; }
+    await flushUiSave();
+    $('#update-install').disabled = true; $('#update-status').textContent = '正在下载并校验…';
+    try { await api('/api/update/install', {version:updateInfo.version}); $('#update-status').textContent = '即将退出并更新…'; }
+    catch (err) { $('#update-install').disabled = false; $('#update-status').textContent = '更新失败'; toast(err.message, 'err', 8000); }
+  });
+
   async function boot() {
     await loadPrefs();          // 收藏夹顺序、自定义快捷键、白天/夜晚…
     // Backend preferences may have replaced an empty/stale browser cache.
@@ -9056,5 +9143,6 @@ av12345"></textarea>
   bindTutorial();
 
   boot();
+  setTimeout(() => checkUpdates(false), 2500);
 })();
 

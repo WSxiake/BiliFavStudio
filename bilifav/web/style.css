@@ -113,6 +113,7 @@ body {
   letter-spacing: .5px;
   white-space: nowrap;
 }
+.app-version { font-size: 11px; color: var(--bar-fg-dim); white-space: nowrap; }
 
 /* 顶栏是整条单色，左右两段不再各染一个颜色 */
 .tb-left {

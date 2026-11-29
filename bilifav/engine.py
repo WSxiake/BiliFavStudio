@@ -220,6 +220,7 @@ class CopyEngine:
             finished=True,
         )
 
+
     # ==================================================================
     # 可选的：预扫目标收藏夹
     # ==================================================================
@@ -338,6 +339,7 @@ class CopyEngine:
             + (f"（已有 {len(finished)} 条完成，自动跳过）" if finished else "")
         )
         self._push_progress()
+
 
         batch: List[Tuple[int, Dict[str, Any]]] = []
         batch_size = max(1, int(self.opts.batch_size))
@@ -482,3 +484,46 @@ class CopyEngine:
             self._processed_since_save = 0
             self.state.save()
         self._push_progress()
+
+
+class UpCopyEngine(CopyEngine):
+    """Freeze the UP submission list before making any remote changes."""
+
+    def build_index(self) -> None:
+        idx = self.state.data['index']
+        if idx.get('complete'):
+            return
+        uid = int(self.state.data['source']['uid'])
+        rows, seen, expected = [], set(), None
+        for page in range(1, 501):
+            self._gate()
+            data = self.client._request('GET', 'https://api.bilibili.com/x/space/wbi/arc/search',
+                params={'mid': uid, 'pn': page, 'ps': 30, 'order': 'pubdate'}, signed=True, retries=0)
+            meta = data.get('page') if isinstance(data, dict) else None
+            page_rows = (data.get('list') or {}).get('vlist') if isinstance(data, dict) else None
+            if not isinstance(meta, dict) or 'count' not in meta or not isinstance(page_rows, list):
+                raise EngineStopped('投稿列表不完整，未开始收藏')
+            total = int(meta['count'])
+            if expected is None:
+                expected = total
+            if total != expected:
+                raise EngineStopped('读取期间投稿数量发生变化，未开始收藏，请重试')
+            for row in page_rows:
+                if not isinstance(row, dict) or not row.get('aid') or not row.get('bvid') or row['bvid'] in seen:
+                    raise EngineStopped('投稿列表不完整或出现重复，未开始收藏，请重试')
+                seen.add(row['bvid'])
+                rows.append(normalize_media({'id': row['aid'], 'bvid': row['bvid'],
+                    'title': row.get('title'), 'upper': {'name': row.get('author')}, 'type': 2}))
+            self._event('index_progress', fetched=len(rows), total=expected, page=page, finished=False)
+            if len(rows) >= expected:
+                if len(rows) != expected:
+                    raise EngineStopped('投稿数量不一致，未开始收藏')
+                break
+            if not page_rows:
+                raise EngineStopped('投稿列表提前结束，未开始收藏')
+        else:
+            raise EngineStopped('投稿超过读取上限，未开始收藏')
+        idx.update(items=rows, complete=True, next_page=1, pages_fetched=page)
+        self.state.save()
+        self._event('index_progress', fetched=len(rows), total=len(rows), finished=True)
+        self._log(f'投稿清单读取完成，共 {len(rows)} 条')

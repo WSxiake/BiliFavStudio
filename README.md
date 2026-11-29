@@ -58,10 +58,10 @@ python -m pip install -r requirements-dev.txt
 powershell -ExecutionPolicy Bypass -File tools/build_windows.ps1
 ```
 
-桌面程序输出到 `dist_new/build-编号/BiliFav Studio/`，每次构建使用新目录；发布包输出到 `release/v2.0.1/`。安装包使用 Windows 自带的 .NET Framework 编译器构建。运行数据与检查输出不参与打包。
+桌面程序输出到 `dist_new/build-编号/BiliFav Studio/`，每次构建使用新目录；发布包输出到 `release/v2.1.0/`。安装包使用 Windows 自带的 .NET Framework 编译器构建。运行数据与检查输出不参与打包。
 
 ## 版本与发布
 
-当前版本为 **v2.0.1**。发布页提供 Windows 安装包及免安装 ZIP；仓库保留程序源码、教程、检查和构建工具。
+当前版本为 **v2.1.0**。发布页提供 Windows 安装包及免安装 ZIP；仓库保留程序源码、教程、检查和构建工具。
 
 [版本说明](CHANGELOG.md)

@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BiliFav Studio · 大肥鱼的收藏夹整理小站</title>
-<link rel="stylesheet" href="/static/style.css?v=2.0.1">
-<link rel="stylesheet" href="/static/frames.css?v=2.0.1">
+<link rel="stylesheet" href="/static/style.css?v=2.1.0">
+<link rel="stylesheet" href="/static/frames.css?v=2.1.0">
   <!-- 两种格式都给：有的场合（比如浏览器应用模式的任务栏）认 .ico -->
   <link rel="icon" type="image/png" href="/static/favicon.png">
   <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
@@ -81,6 +81,7 @@
       </button>
       <span class="app-name">BiliFav Studio</span>
       <span class="app-sub">大肥鱼的收藏夹整理小站</span>
+      <span class="app-version" id="top-version">v2.1.0</span>
     </div>
 
     <div class="tb-right">
@@ -444,6 +445,16 @@
         <div id="dash-task"><div class="empty" style="padding:22px 10px"><span class="em">💤</span><p>现在没有任务在跑，很闲的样子</p></div></div>
       </div>
 
+      <div class="panel collapsible" id="watchlater-panel">
+        <div class="panel-h" data-fold="1">稍后再看</div>
+        <div class="panel-expanded">
+          <div class="panel-expanded-tools"><span class="hint">直接管理 B 站的稍后再看，移除会同步到 B 站</span><button class="tbtn" id="watchlater-read">读取 / 刷新</button></div>
+          <div class="inp-row"><input class="inp" id="watchlater-filter" placeholder="筛选标题或 UP 主"><button class="tbtn" id="watchlater-select">全选筛选结果 / 取消</button><button class="tbtn" id="watchlater-remove">移除选中</button></div>
+          <div id="watchlater-summary" class="hint">点击读取后查看列表</div>
+          <div id="watchlater-list" class="add-results"></div>
+        </div>
+      </div>
+
       <div class="panel collapsible" id="history-panel">
         <div class="panel-h" data-fold="1">任务记录</div>
         <div class="panel-expanded">
@@ -485,7 +496,9 @@
 
       <div class="panel">
         <div class="panel-h">关于</div>
-        <div class="menu-row"><span>版本</span><b>BiliFav Studio v2.0.1</b></div>
+        <div class="menu-row"><span>版本</span><b id="about-version">BiliFav Studio</b><button class="tbtn" id="update-check">检查更新</button></div>
+        <div class="menu-row"><span>更新</span><b id="update-status">启动后自动检查</b><button class="tbtn hidden" id="update-install">下载安装</button></div>
+        <div class="menu-row"><span>项目主页</span><b>GitHub · WSxiake/BiliFavStudio</b><button class="tbtn" id="about-github">打开</button></div>
         <div class="menu-row"><span>技术栈</span><b>Python + 原生 HTML / CSS / JS</b></div>
         <div class="menu-row"><span>使用范围</span><b>只读公开收藏夹，只写自己的账号</b></div>
       </div>
@@ -740,9 +753,9 @@
 </div>
 
 <script>window.__TOKEN__ = "__DSH_TOKEN__";</script>
-<script src="/static/icon-theme.js?v=2.0.1"></script>
-<script src="/static/draft-codec.js?v=2.0.1"></script>
-<script src="/static/app.js?v=2.0.1"></script>
+<script src="/static/icon-theme.js?v=2.1.0"></script>
+<script src="/static/draft-codec.js?v=2.1.0"></script>
+<script src="/static/app.js?v=2.1.0"></script>
 
 <!-- ===================== 新手教程：圆形入口 + 分步浮层 ===================== -->
 <div class="tut-mask" id="tut-mask"></div>

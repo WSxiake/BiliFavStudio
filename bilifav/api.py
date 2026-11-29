@@ -899,6 +899,10 @@ class BiliClient:
             need_csrf=True,
         )
 
+    def toview_remove(self, avid: int) -> Any:
+        return self._request('POST', f'{API_BASE}/x/v2/history/toview/del',
+                             data={'aid': int(avid)}, need_csrf=True, retries=0)
+
     # ---------------- 扫码登录 ----------------
     def qr_generate(self) -> Dict[str, Any]:
         """取登录二维码。返回 {url, qrcode_key}，url 需要自己渲染成二维码图片。"""

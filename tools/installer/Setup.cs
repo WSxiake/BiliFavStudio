@@ -13,9 +13,9 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("BiliFav Studio 安装程序")]
 [assembly: AssemblyProduct("BiliFav Studio")]
-[assembly: AssemblyDescription("BiliFav Studio v2.0.1 安装向导")]
-[assembly: AssemblyVersion("2.0.1.0")]
-[assembly: AssemblyFileVersion("2.0.1.0")]
+[assembly: AssemblyDescription("BiliFav Studio v2.1.0 安装向导")]
+[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyFileVersion("2.1.0.0")]
 
 namespace BiliFavSetup
 {
@@ -23,11 +23,19 @@ namespace BiliFavSetup
     {
         private const string AppName = "BiliFav Studio";
         private const string AppExe = "BiliFav Studio.exe";
-        private const string Version = "2.0.1";
+        private const string Version = "2.1.0";
 
         [STAThread]
         private static void Main(string[] args)
         {
+            int updateAt = Array.IndexOf(args, "--update-wait");
+            if (updateAt >= 0)
+            {
+                if (updateAt + 2 >= args.Length) { Environment.ExitCode = 1; return; }
+                try { UpdateAfterExit(args[updateAt + 1], int.Parse(args[updateAt + 2])); }
+                catch (Exception ex) { MessageBox.Show("更新失败：" + ex.Message, AppName); Environment.ExitCode = 1; }
+                return;
+            }
             // 静默模式：BiliFav-Studio-安装程序.exe --silent [目标目录]
             bool extractOnly = Array.IndexOf(args, "--extract-only") >= 0;
             if (Array.IndexOf(args, "--silent") >= 0 || extractOnly)
@@ -61,6 +69,45 @@ namespace BiliFavSetup
         {
             string b = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             return Path.Combine(b, AppName);
+        }
+
+        private static void UpdateAfterExit(string target, int parentPid)
+        {
+            target = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar);
+            string exe = Path.Combine(target, AppExe);
+            Process old = Process.GetProcessById(parentPid);
+            if (!string.Equals(Path.GetFullPath(old.MainModule.FileName), exe, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("运行中的程序路径不匹配");
+            if (!old.WaitForExit(60000)) throw new InvalidOperationException("等待软件退出超时");
+            foreach (Process p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(AppExe)))
+            {
+                try { if (string.Equals(p.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("还有同一路径的软件正在运行，请先退出"); }
+                catch (System.ComponentModel.Win32Exception) { throw new InvalidOperationException("无法确认软件是否已退出"); }
+            }
+            string backup = Path.Combine(Path.GetDirectoryName(target), "BiliFav-update-backup-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(backup);
+            foreach (string name in new[] { AppExe, "使用教程.md", "使用说明.txt" })
+            {
+                string src = Path.Combine(target, name);
+                if (File.Exists(src)) File.Copy(src, Path.Combine(backup, name));
+            }
+            string internalDir = Path.Combine(target, "_internal");
+            if (!Directory.Exists(internalDir)) throw new InvalidOperationException("缺少程序文件，已停止更新");
+            Directory.Move(internalDir, Path.Combine(backup, "_internal"));
+            bool ok = Install(target, false, false, s => { }, false);
+            if (!ok)
+            {
+                if (Directory.Exists(internalDir)) Directory.Delete(internalDir, true);
+                Directory.Move(Path.Combine(backup, "_internal"), internalDir);
+                foreach (string name in new[] { AppExe, "使用教程.md", "使用说明.txt" })
+                {
+                    string saved = Path.Combine(backup, name);
+                    if (File.Exists(saved)) File.Copy(saved, Path.Combine(target, name), true);
+                }
+                throw new InvalidOperationException("安装失败，已尝试恢复旧版；备份位于 " + backup);
+            }
+            Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = target, UseShellExecute = true });
         }
 
         /// <summary>把嵌入的 payload.zip 解开、复制到目标目录，再建快捷方式和卸载信息。</summary>
@@ -342,7 +389,7 @@ namespace BiliFavSetup
 
             Controls.Add(new Label
             {
-                Text = "2.0.1 · 数据保存在安装目录的 data 文件夹",
+                Text = "2.1.0 · 数据保存在安装目录的 data 文件夹",
                 ForeColor = Color.FromArgb(143, 166, 188),
                 AutoSize = true,
                 Location = new Point(27, 392),
