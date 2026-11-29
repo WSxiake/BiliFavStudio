@@ -971,17 +971,37 @@
   });
 
   /* 稍后再看：筛选只影响显示；确认后逐条写入 B 站。 */
-  let laterRows = [], laterSelected = new Set(), laterReady = false;
+  let laterRows = [], laterSelected = new Set(), laterReady = false, laterReadSeq = 0;
+  async function openWatchLater() {
+    if (!await requireLogin()) return;
+    if (sortModeSaving || sortWriteBusy()) { toast('当前任务尚未结束，请稍候', 'warn'); return; }
+    if (S.sort.folder && !S.sort.loading && localDraftNeeded() && !await saveDraftNow()) {
+      toast('当前收藏夹草稿保存失败，请稍后再试', 'err'); return;
+    }
+    ++sortLoadVersion;
+    closeDetail(); toggleBoxPanel(false); go('sort');
+    $('.page[data-page="sort"]').classList.add('later-active');
+    $('#watchlater-workspace').classList.remove('hidden');
+    $('#watchlater-open').classList.add('on');
+    renderFavList();
+    $('#watchlater-read').click();
+  }
+  $('#watchlater-open').addEventListener('click', openWatchLater);
+  $('#watchlater-title').addEventListener('click', () => toggleFavDrawer(true));
   function renderLater() {
     const q = ($('#watchlater-filter').value || '').trim().toLowerCase();
     const visible = laterRows.filter(v => `${v.title} ${v.upper}`.toLowerCase().includes(q));
     $('#watchlater-summary').textContent = `显示 ${visible.length} / ${laterRows.length} 条，已选 ${laterSelected.size} 条。筛选不会改变 B 站顺序。`;
-    $('#watchlater-list').innerHTML = visible.map(v => `<label class="add-import-item"><input type="checkbox" data-later-aid="${Number(v.avid)}" ${laterSelected.has(Number(v.avid)) ? 'checked' : ''}> <span>${esc(v.title || '(无标题)')} · ${esc(v.upper || '未知 UP')} · ${fmtDuration(v.duration)}</span></label>`).join('') || '<div class="hint">没有符合条件的视频</div>';
+    $('#watchlater-list').innerHTML = visible.map(v => `<label class="card watchlater-card"><input type="checkbox" data-later-aid="${Number(v.avid)}" ${laterSelected.has(Number(v.avid)) ? 'checked' : ''}><span class="thumb">${v.cover ? `<img src="${esc(httpsify(v.cover))}" loading="lazy" referrerpolicy="no-referrer" alt="">` : ''}<span class="dur">${fmtDuration(v.duration)}</span></span><span class="later-title">${esc(v.title || '(无标题)')}</span><span class="later-upper">${esc(v.upper || '未知 UP')}</span></label>`).join('') || '<div class="hint">没有符合条件的视频</div>';
   }
   $('#watchlater-read').addEventListener('click', async () => {
     if (!await requireLogin()) return;
+    const seq = ++laterReadSeq;
+    laterReady = false;
+    $('#watchlater-summary').textContent = '正在读取稍后再看…';
     try {
       const data = await api('/api/import/sources?kind=later');
+      if (seq !== laterReadSeq) return;
       laterRows = data.items || []; laterSelected = new Set(); laterReady = true; renderLater();
       if (data.skipped || laterRows.length !== data.total) toast('部分条目未读取，请核对 B 站列表', 'warn', 6000);
     } catch (err) { toast(err.message, 'err', 6000); }
@@ -1100,6 +1120,10 @@
       && (draftTimer || currentDraftSignature() !== draftSavedSignature)) {
       if (!await saveDraftNow() || !isCurrent()) return;
     }
+    $('.page[data-page="sort"]').classList.remove('later-active');
+    $('#watchlater-workspace').classList.add('hidden');
+    $('#watchlater-open').classList.remove('on');
+    ++laterReadSeq;
     if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
     sortLoadPending = version;
     const meta = S.folders.find(f => Number(f.media_id) === Number(mediaId));
@@ -1773,7 +1797,7 @@ av12345"></textarea>
     theme: focusStep('menu', '#appear-btn', '选择主题色', '点调色盘按钮，打开主题色设置。'),
     skin: focusStep(null, '#top-skin', '切换白天与夜晚', '点这个按钮切换界面的明暗。它可以与已经选择的主题色搭配使用。'),
     history: focusStep('menu', '#history-panel > .panel-h', '展开任务记录', '点这一行，查看本机保存的搬运任务记录。'),
-    watchlater: focusStep('menu', '#watchlater-panel > .panel-h', '管理稍后再看', '展开后读取 B 站稍后再看，筛选并勾选视频，确认后可批量移除。筛选不改变线上顺序。'),
+    watchlater: focusStep(null, '#watchlater-open', '打开稍后再看', '在收藏夹栏打开稍后再看，筛选并勾选视频，确认后可批量移除。筛选不改变线上顺序。', { panel: 'folders' }),
     historyList: focusStep('menu', '#history-body', '查看任务存档', '这里显示已保存的搬运进度，并可导出 CSV。重新选择相同来源和目标开始搬运，可以继续未完成的任务。', { fold: 'history-panel' }),
     keys: focusStep('menu', '#keys-panel > .panel-h', '展开快捷键', '点这一行，查看各个功能当前使用的快捷键。'),
     keyEdit: focusStep('menu', '#keys-body', '修改一个快捷键', '在这组键位中点要修改的按钮，再按新的组合键。带锁的 Esc 和固定 Ctrl+C/X/V 不可占用；同一作用域的冲突会拒绝保存。', { fold: 'keys-panel' }),
@@ -1862,9 +1886,9 @@ av12345"></textarea>
   for (const [id, step] of Object.entries(TUTORIAL_STEPS)) step[2].id = id;
   const focusSteps = (...ids) => ids.map(id => TUTORIAL_STEPS[id]);
   const TUTORIALS = {
-    menu: { title: '菜单 · 使用教程', steps: focusSteps('account', 'browse', 'copyNav', 'tasksOpen', 'theme', 'skin', 'watchlater', 'history', 'keys', 'data') },
+    menu: { title: '菜单 · 使用教程', steps: focusSteps('account', 'browse', 'copyNav', 'tasksOpen', 'theme', 'skin', 'history', 'keys', 'data') },
     // 页面教程讲主要路径；独立控件的细节放在所在板块的问号里。
-    sort: { title: '浏览与整理 · 使用教程', steps: focusSteps('foldersOpen', 'detailOpen', 'search', 'tagsOpen', 'multi', 'pagesOpen', 'preview', 'sortChips', 'add', 'delete', 'save', 'submit', 'export') },
+    sort: { title: '浏览与整理 · 使用教程', steps: focusSteps('foldersOpen', 'watchlater', 'detailOpen', 'search', 'tagsOpen', 'multi', 'pagesOpen', 'preview', 'sortChips', 'add', 'delete', 'save', 'submit', 'export') },
     copy: { title: '搬运收藏夹 · 使用教程', steps: focusSteps('sourceInput', 'sourceRead', 'upPosts', 'target', 'copyType', 'copyOrder', 'copyDelay', 'copyPrescan', 'copyInvalid', 'copyStart', 'tasksOpen', 'history') },
     login: { title: '登录 · 使用教程', steps: focusSteps('qr', 'qrRefresh', 'cookieOpen', 'cookieInput', 'cookieSubmit') },
   };
@@ -4696,7 +4720,7 @@ av12345"></textarea>
       return;
     }
     box.innerHTML = list.map(({ f, hits }) => {
-      const cur = S.sort.folder && S.sort.folder.media_id === f.media_id;
+      const cur = !$('.page[data-page="sort"]').classList.contains('later-active') && S.sort.folder && S.sort.folder.media_id === f.media_id;
       const hitN = FAV.hitCounts.get(f.media_id) || (hits && hits.length) || 0;
       const hitHtml = (hits && hits.length) ? `<div class="fi-hits">${
         hits.slice(0, 3).map((it) => `<div class="fi-hit">🎬 ${esc(it.title || '(无标题)')} <em>${esc(it.upper || '')}</em></div>`).join('')
@@ -5163,7 +5187,9 @@ av12345"></textarea>
     renderFavList();
     updateFavHint();
     // 顺手把当前开着的那个收藏夹也重读一遍（原来标题条上那个刷新按钮干的活）
-    if (S.sort.folder) {
+    if ($('.page[data-page="sort"]').classList.contains('later-active')) {
+      $('#watchlater-read').click();
+    } else if (S.sort.folder) {
       await loadSortFolder(S.sort.folder.media_id, true);
       toast('收藏夹列表和当前这个都重读了一遍', 'ok');
     } else {
@@ -8876,7 +8902,7 @@ av12345"></textarea>
 
   function sortPageActive() {
     const cur = document.querySelector('.page.active');
-    return !!cur && cur.dataset.page === 'sort';
+    return !!cur && cur.dataset.page === 'sort' && !cur.classList.contains('later-active');
   }
 
   /** 把选中的这批标成待删除（新增的直接撤回） */

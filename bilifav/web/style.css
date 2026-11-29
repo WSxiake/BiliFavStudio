@@ -114,6 +114,16 @@ body {
   white-space: nowrap;
 }
 .app-version { font-size: 11px; color: var(--bar-fg-dim); white-space: nowrap; }
+.watchlater-entry { width: calc(100% - 16px); margin: 8px; text-align: left; cursor: pointer; }
+.page[data-page="sort"].later-active > :not(#watchlater-workspace) { display: none !important; }
+#watchlater-workspace:not(.hidden) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.watchlater-stage { flex: 1; min-height: 0; overflow: auto; padding: 14px; }
+.watchlater-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; padding-top: 12px; align-content: start; }
+.watchlater-card { cursor: pointer; min-width: 0; }
+.watchlater-card .thumb img { width: 100%; height: 100%; object-fit: cover; }
+.watchlater-card input { position: absolute; right: 8px; top: 8px; z-index: 2; }
+.watchlater-card .later-title { display: block; font-weight: bold; padding: 5px 2px 2px; overflow-wrap: anywhere; }
+.watchlater-card .later-upper { display: block; color: var(--txt-m); font-size: 11px; padding: 0 2px; }
 
 /* 顶栏是整条单色，左右两段不再各染一个颜色 */
 .tb-left {

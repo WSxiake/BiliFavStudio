@@ -123,6 +123,7 @@
       <button class="tbtn hidden" id="fav-scan-stop">停止</button>
     </div>
     <div class="dw-hint" id="fav-hint">先搜索收藏夹名称和本地缓存；需要最新结果时可在线补查。</div>
+    <button class="fav-item watchlater-entry" id="watchlater-open" type="button"><span class="fi-thumb">⏱</span><span class="fi-main"><b>稍后再看</b><span>直接查看与管理</span></span><span class="fi-go">浏览 →</span></button>
     <div class="dw-list" id="fav-list"></div>
     <div class="drawer-resizer" id="fav-resizer" title="按住拖动，可以调收藏夹栏的宽度"></div>
   </aside>
@@ -160,6 +161,11 @@
 
   <!-- ==================== 整理 ==================== -->
   <section class="page" data-page="sort">
+    <div id="watchlater-workspace" class="hidden">
+      <div class="titlebar"><div class="plate" id="watchlater-title"><div class="hd-ic">⏱</div><h1>稍后再看</h1></div><div class="tb-tools"><button class="tbtn" id="watchlater-read">读取 / 刷新</button></div></div>
+      <div class="sortbar sortbar-tools"><input class="tb-search" id="watchlater-filter" placeholder="筛选标题或 UP 主"><button class="btn-skew" id="watchlater-select">全选筛选结果 / 取消</button><button class="btn-skew" id="watchlater-remove">移除选中</button></div>
+      <div class="watchlater-stage"><div id="watchlater-summary" class="hint">正在读取稍后再看…</div><div id="watchlater-list" class="watchlater-grid"></div></div>
+    </div>
     <div class="titlebar">
       <!-- 进整理模式时，这一行的底色从按钮那儿涟漪式铺开；退出时反向收回去 -->
       <div class="ripple" id="sort-ripple"></div>
@@ -443,16 +449,6 @@
       <div class="panel">
         <div class="panel-h" data-help="tasks">当前任务<span class="sub">点右上角「任务」随时瞄一眼</span></div>
         <div id="dash-task"><div class="empty" style="padding:22px 10px"><span class="em">💤</span><p>现在没有任务在跑，很闲的样子</p></div></div>
-      </div>
-
-      <div class="panel collapsible" id="watchlater-panel">
-        <div class="panel-h" data-fold="1">稍后再看</div>
-        <div class="panel-expanded">
-          <div class="panel-expanded-tools"><span class="hint">直接管理 B 站的稍后再看，移除会同步到 B 站</span><button class="tbtn" id="watchlater-read">读取 / 刷新</button></div>
-          <div class="inp-row"><input class="inp" id="watchlater-filter" placeholder="筛选标题或 UP 主"><button class="tbtn" id="watchlater-select">全选筛选结果 / 取消</button><button class="tbtn" id="watchlater-remove">移除选中</button></div>
-          <div id="watchlater-summary" class="hint">点击读取后查看列表</div>
-          <div id="watchlater-list" class="add-results"></div>
-        </div>
       </div>
 
       <div class="panel collapsible" id="history-panel">
