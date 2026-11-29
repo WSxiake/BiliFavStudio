@@ -19,7 +19,7 @@ from release_assets import web_paths
 ROOT = Path(__file__).resolve().parents[1]
 APP = "BiliFav Studio"
 SOURCE = ROOT / "dist_new" / APP
-TAG = "v2.1.0"
+TAG = "v1.1"
 OUT = ROOT / "release" / TAG
 
 
@@ -51,7 +51,7 @@ def main() -> None:
         shutil.copyfile(file, target)
     shutil.copyfile(ROOT / "docs/使用教程.md", stage / "使用教程.md")
     (stage / "使用说明.txt").write_text(
-        "BiliFav Studio v2.1.0\n\n"
+        "BiliFav Studio v1.1.0\n\n"
         "免安装版：先完整解压，再双击 BiliFav Studio.exe。不要只取出 exe。\n"
         "安装版：运行安装程序，可选择安装位置和是否创建桌面快捷方式。\n"
         "详细说明见 使用教程.md。\n\n"

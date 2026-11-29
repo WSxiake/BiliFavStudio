@@ -67,6 +67,8 @@ class NewFeatures(unittest.TestCase):
             self.assertEqual(remove.call_count,2)
 
     def test_update_requires_exact_release_url_and_hash(self):
+        self.assertEqual(updater.version_tuple('v1.1'), (1, 1, 0))
+        self.assertEqual(updater.version_tuple('1.1.0'), (1, 1, 0))
         asset = {'name':'BiliFav-Studio-Setup-v2.1.0.exe', 'size':3,
                  'digest':'sha256:'+hashlib.sha256(b'abc').hexdigest(),
                  'browser_download_url':'https://github.com/WSxiake/BiliFavStudio/releases/download/v2.1.0/BiliFav-Studio-Setup-v2.1.0.exe'}

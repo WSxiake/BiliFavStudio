@@ -8,8 +8,8 @@ import requests
 API = 'https://api.github.com/repos/WSxiake/BiliFavStudio/releases/latest'
 
 def version_tuple(value: str):
-    m = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', str(value))
-    return tuple(map(int, m.groups())) if m else None
+    m = re.fullmatch(r'v?(\d+)\.(\d+)(?:\.(\d+))?', str(value))
+    return (int(m[1]), int(m[2]), int(m[3] or 0)) if m else None
 
 def latest(current: str):
     response = requests.get(API, timeout=12, headers={'Accept':'application/vnd.github+json'})

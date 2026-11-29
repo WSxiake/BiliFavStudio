@@ -8113,8 +8113,8 @@ av12345"></textarea>
   $('#menu-open-datadir').addEventListener('click', async () => {
     try {
       const h = await api('/api/health');
-      $('#about-version').textContent = `BiliFav Studio v${h.version || '未知'}`;
-      if (h.version) $('#top-version').textContent = `v${h.version}`;
+      $('#about-version').textContent = `BiliFav Studio v${(h.version || '未知').replace(/\.0$/, '')}`;
+      if (h.version) $('#top-version').textContent = `v${h.version.replace(/\.0$/, '')}`;
       toast('数据目录：' + (h.data_dir || h.state_dir), 'info', 8000);
     } catch (_) {}
   });
@@ -8762,7 +8762,7 @@ av12345"></textarea>
     快捷键 / 任务记录 / 数据平时用不到，默认收着，点标题才向下展开。
     展开状态记在 prefs 里，下次进来还是上次的样子。
   */
-  const FOLD_PANELS = ['history-panel', 'keys-panel', 'data-panel'];
+  const FOLD_PANELS = ['history-panel', 'keys-panel', 'data-panel', 'about-panel'];
 
   function applyFolds() {
     const open = ((PREFS.misc || {}).folds) || {};
@@ -9096,7 +9096,7 @@ av12345"></textarea>
     $('#update-status').textContent = '正在检查…';
     try {
       const info = await api('/api/update/check'); updateInfo = info;
-      $('#about-version').textContent = `BiliFav Studio v${info.current}`;
+      $('#about-version').textContent = `BiliFav Studio v${info.current.replace(/\.0$/, '')}`;
       $('#update-status').textContent = info.available ? `发现新版本 ${info.version}${info.can_install ? '' : '（暂不支持自动更新）'}` : '已经是最新版';
       $('#update-install').classList.toggle('hidden', !(info.available && info.can_install));
       if (info.available) toast(`发现新版本 ${info.version}，可在菜单「关于」中查看`, 'info', 9000);
