@@ -1796,13 +1796,14 @@ av12345"></textarea>
     tasksOpen: focusStep(null, '#top-task', '打开任务面板', '点顶栏「任务」，展开当前任务的进度和日志。'),
     theme: focusStep('menu', '#appear-btn', '选择主题色', '点调色盘按钮，打开主题色设置。'),
     skin: focusStep(null, '#top-skin', '切换白天与夜晚', '点这个按钮切换界面的明暗。它可以与已经选择的主题色搭配使用。'),
-    history: focusStep('menu', '#history-panel > .panel-h', '展开任务记录', '点这一行，查看本机保存的搬运任务记录。'),
+    history: focusStep('menu', '#history-body', '查看任务记录', '这里保存搬运任务的进度，也可以导出 CSV。重新选择相同来源和目标，可以继续未完成的任务。', { fold: 'history-panel' }),
     watchlater: focusStep(null, '#watchlater-open', '打开稍后再看', '在收藏夹栏打开稍后再看，筛选并勾选视频，确认后可批量移除。筛选不改变线上顺序。', { panel: 'folders' }),
     historyList: focusStep('menu', '#history-body', '查看任务存档', '这里显示已保存的搬运进度，并可导出 CSV。重新选择相同来源和目标开始搬运，可以继续未完成的任务。', { fold: 'history-panel' }),
-    keys: focusStep('menu', '#keys-panel > .panel-h', '展开快捷键', '点这一行，查看各个功能当前使用的快捷键。'),
+    keys: focusStep('menu', '#keys-body', '查看和修改快捷键', '这里显示当前快捷键。点击要修改的键位，再按新的组合键。', { fold: 'keys-panel' }),
     keyEdit: focusStep('menu', '#keys-body', '修改一个快捷键', '在这组键位中点要修改的按钮，再按新的组合键。带锁的 Esc 和固定 Ctrl+C/X/V 不可占用；同一作用域的冲突会拒绝保存。', { fold: 'keys-panel' }),
     keyReset: focusStep('menu', '#keys-reset', '恢复默认键位', '这个按钮会将自定义快捷键恢复为默认设置。', { fold: 'keys-panel' }),
-    data: focusStep('menu', '#data-panel > .panel-h', '展开数据设置', '点这一行，查看数据目录、任务存档和运行日志。'),
+    data: focusStep('menu', '#menu-datadir', '查看本机数据', '这里显示数据目录，也可以在这个板块查看任务存档和运行日志。', { fold: 'data-panel' }),
+    about: focusStep('menu', '#about-version', '关于与软件更新', '这里显示当前版本和 GitHub 项目主页，也可以手动检查并安装更新。', { fold: 'about-panel' }),
     dataPath: focusStep('menu', '#menu-datadir', '备份本机数据', '这里是软件实际使用的数据目录。退出软件后复制该目录，可备份标签、草稿、任务记录和设置；其中含登录凭证，请勿随意分享。', { fold: 'data-panel' }),
     logout: focusStep('menu', '#login-logout', '退出当前账号', '退出会清除本机登录凭证，下次使用需重新登录。关闭软件窗口不会自动退出账号。'),
 
@@ -1886,7 +1887,7 @@ av12345"></textarea>
   for (const [id, step] of Object.entries(TUTORIAL_STEPS)) step[2].id = id;
   const focusSteps = (...ids) => ids.map(id => TUTORIAL_STEPS[id]);
   const TUTORIALS = {
-    menu: { title: '菜单 · 使用教程', steps: focusSteps('account', 'browse', 'copyNav', 'tasksOpen', 'theme', 'skin', 'history', 'keys', 'data') },
+    menu: { title: '菜单 · 使用教程', steps: focusSteps('account', 'browse', 'copyNav', 'tasksOpen', 'theme', 'skin', 'history', 'keys', 'data', 'about') },
     // 页面教程讲主要路径；独立控件的细节放在所在板块的问号里。
     sort: { title: '浏览与整理 · 使用教程', steps: focusSteps('foldersOpen', 'watchlater', 'detailOpen', 'search', 'tagsOpen', 'multi', 'pagesOpen', 'preview', 'sortChips', 'add', 'delete', 'save', 'submit', 'export') },
     copy: { title: '搬运收藏夹 · 使用教程', steps: focusSteps('sourceInput', 'sourceRead', 'upPosts', 'target', 'copyType', 'copyOrder', 'copyDelay', 'copyPrescan', 'copyInvalid', 'copyStart', 'tasksOpen', 'history') },
@@ -1980,6 +1981,14 @@ av12345"></textarea>
     $('#tut-step').textContent = `第 ${i + 1} / ${total} 步`;
     $('#tut-bar-fill').style.width = `${((i + 1) / total) * 100}%`;
     const [h, d] = steps[i];
+    const spec = steps[i][2];
+    if (spec.fold && (!spec.page || tutCurrentPage() === spec.page)) {
+      const panel = document.getElementById(spec.fold);
+      if (panel) {
+        if (!tutState.folds.has(spec.fold)) tutState.folds.set(spec.fold, panel.classList.contains('open'));
+        panel.classList.add('open');
+      }
+    }
     $('#tut-h').textContent = h;
     $('#tut-p').innerHTML = d;
     $('#tut-prev').disabled = i === 0;
@@ -2147,7 +2156,7 @@ av12345"></textarea>
     if (!force && tutSeen()[p]) return;
     const steps = tutorialSteps(p);
     if (!steps.length) return;
-    tutState = { page: p, idx: 0, anchor: anchor || null, steps };
+    tutState = { page: p, idx: 0, anchor: anchor || null, steps, folds: new Map(), changedFolds: new Set() };
     document.body.classList.add('tutorial-open');
     $('#tut-card').inert = false;
     tutRender();
@@ -2158,6 +2167,10 @@ av12345"></textarea>
 
   function tutClose(markSeen) {
     const anchor = tutState && tutState.anchor;
+    if (tutState) for (const [id, wasOpen] of tutState.folds) {
+      const panel = document.getElementById(id);
+      if (panel && !tutState.changedFolds.has(id)) panel.classList.toggle('open', wasOpen);
+    }
     if (tutState && markSeen !== false && TUTORIALS[tutState.page]) tutMarkSeen(tutState.page);
     tutState = null;
     document.body.classList.remove('tutorial-open');
@@ -8778,6 +8791,7 @@ av12345"></textarea>
     if (e.target.closest('button')) return;   // 标题右边那些小按钮不算折叠
     const panel = h.closest('.panel');
     if (!panel || !panel.id) return;
+    if (tutState) tutState.changedFolds.add(panel.id);
     panel.classList.toggle('open');
     const folds = Object.assign({}, (PREFS.misc || {}).folds || {});
     folds[panel.id] = panel.classList.contains('open');
