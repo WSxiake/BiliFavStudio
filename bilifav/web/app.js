@@ -9113,6 +9113,7 @@ av12345"></textarea>
       $('#about-version').textContent = `BiliFav Studio v${info.current.replace(/\.0$/, '')}`;
       $('#update-status').textContent = info.available ? `发现新版本 ${info.version}${info.can_install ? '' : '（暂不支持自动更新）'}` : '已经是最新版';
       $('#update-install').classList.toggle('hidden', !(info.available && info.can_install));
+      $('#update-badge').classList.toggle('hidden', !info.available);
       if (info.available) toast(`发现新版本 ${info.version}，可在菜单「关于」中查看`, 'info', 9000);
       else if (manual) toast('已经是最新版', 'ok');
     } catch (err) {
@@ -9122,15 +9123,31 @@ av12345"></textarea>
   }
   $('#update-check').addEventListener('click', () => checkUpdates(true));
   $('#about-github').addEventListener('click', async () => { try { await api('/api/open-project', {}); } catch (err) { toast(err.message, 'err'); } });
-  $('#update-install').addEventListener('click', async () => {
-    if (!updateInfo?.available || !updateInfo.can_install) return;
+  async function installRelease(info) {
+    if (!info || info.current || !info.can_install) return;
     if (S.task.busy) { toast('请先结束当前任务', 'warn'); return; }
-    if (!await confirmBox('更新 BiliFav Studio', `将下载并校验 ${esc(updateInfo.version)}，保存草稿后关闭软件并更新。登录信息和数据会保留。`, '下载并更新')) return;
+    const warning = info.downgrade ? '<br><br><b>这是旧版本：可能无法识别新版数据，也可能没有软件内更新功能。建议先备份 data 目录。</b>' : '';
+    if (!await confirmBox(info.downgrade ? '安装旧版本' : '更新 BiliFav Studio', `将下载并校验 ${esc(info.version)}，保存草稿后关闭软件并安装。登录信息和数据会保留。${warning}`, '下载并安装')) return;
     if (!await saveDraftNow()) { toast('草稿未能保存，请先处理后再更新', 'err', 6000); return; }
     await flushUiSave();
     $('#update-install').disabled = true; $('#update-status').textContent = '正在下载并校验…';
-    try { await api('/api/update/install', {version:updateInfo.version}); $('#update-status').textContent = '即将退出并更新…'; }
+    try { await api('/api/update/install', {version:info.version, confirm_downgrade:!!info.downgrade}); $('#update-status').textContent = '即将退出并更新…'; }
     catch (err) { $('#update-install').disabled = false; $('#update-status').textContent = '更新失败'; toast(err.message, 'err', 8000); }
+  }
+  $('#update-install').addEventListener('click', () => installRelease(updateInfo));
+  $('#version-updates').addEventListener('click', async () => {
+    let data;
+    try { data = await api('/api/update/releases'); }
+    catch (err) { toast(err.message, 'err', 6000); return; }
+    const rows = data.releases || [];
+    const first = rows.find(r => r.available && r.can_install) || rows.find(r => !r.current && r.can_install);
+    const body = `<div class="release-list">${rows.map(r => `<label class="release-row"><input type="radio" name="release-version" value="${esc(r.version)}" ${r === first ? 'checked' : ''} ${r.current || !r.can_install ? 'disabled' : ''}> <b>${esc(r.version)}</b> ${r.current ? '（当前版本）' : r.downgrade ? '（旧版本）' : '（可更新）'}${!r.current && !r.can_install ? ' · 安装包不可用' : ''}<pre>${esc(r.notes || '没有更新说明')}</pre></label>`).join('') || '<p>暂无发布记录</p>'}</div>`;
+    const selected = await openModal({title:'版本与更新记录', desc:'更新说明来自 GitHub。选择版本后可下载安装；旧版本可能不兼容当前数据。', body, okText:'安装所选版本', collect:() => {
+      const value = $('#modal-body input[name="release-version"]:checked')?.value;
+      if (!value) { toast('请选择要安装的版本', 'warn'); return false; }
+      return value;
+    }});
+    if (selected) await installRelease(rows.find(r => r.version === selected));
   });
 
   async function boot() {

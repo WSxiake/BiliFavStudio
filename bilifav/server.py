@@ -2205,6 +2205,14 @@ def api_open_project(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, A
         return {'ok': False, 'error': '无法打开浏览器'}
 
 
+def api_update_releases(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
+    from . import updater
+    try:
+        return {'ok': True, 'current': __version__, 'releases': updater.recent(__version__)}
+    except Exception:
+        return {'ok': False, 'error': '无法读取 GitHub 版本记录，请检查网络后重试'}
+
+
 def api_update_install(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
     from . import updater
     if not getattr(sys, 'frozen', False):
@@ -2212,13 +2220,25 @@ def api_update_install(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str,
     if HUB.busy:
         return {'ok': False, 'error': '当前有任务正在运行，请先结束任务'}
     try:
-        info = updater.latest(__version__)
-        if not info['available'] or not info['can_install']:
-            return {'ok': False, 'error': '没有可安全安装的新版本'}
-        if body.get('version') != info['version']:
-            return {'ok': False, 'error': '发布版本已变化，请重新检查'}
+        releases = updater.recent(__version__)
+        info = next((r for r in releases if r['version'] == body.get('version')), None)
+        if not info or info['current'] or not info['can_install']:
+            return {'ok': False, 'error': '该版本不可安装，请重新检查版本列表'}
+        if info['downgrade'] and body.get('confirm_downgrade') is not True:
+            return {'ok': False, 'error': '安装旧版可能不兼容现有数据，请先确认'}
         package = updater.download(info, data_root() / 'updates')
-        subprocess.Popen([str(package), '--update-wait', str(Path(sys.executable).resolve().parent), str(os.getpid())], close_fds=True)
+        root, pid = str(Path(sys.executable).resolve().parent), str(os.getpid())
+        if updater.version_tuple(info['version']) < (1, 1, 0):
+            helper_info = next((r for r in releases if r['current'] and r['can_install']), None)
+            if not helper_info:
+                return {'ok': False, 'error': '无法验证当前版本更新组件，暂不能安装此旧版'}
+            helper = updater.download(helper_info, data_root() / 'updates')
+            args = [str(helper), '--update-external', root, pid, str(package)]
+        else:
+            args = [str(package), '--update-wait', root, pid]
+        if HUB.busy:
+            return {'ok': False, 'error': '有任务正在运行，请先结束任务'}
+        subprocess.Popen(args, close_fds=True)
         # Give the HTTP response time to reach the window before exiting.
         timer = threading.Timer(1.5, lambda: os._exit(0))
         timer.daemon = True
@@ -2544,6 +2564,7 @@ ROUTES: Dict[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = 
     "/api/health": api_health,
     "/api/system/theme": api_system_theme,
     "/api/update/check": api_update_check,
+    "/api/update/releases": api_update_releases,
     "/api/update/install": api_update_install,
     "/api/open-project": api_open_project,
     "/api/tasks": api_exports,
@@ -2556,7 +2577,7 @@ GET_ONLY = {"/api/account", "/api/login/qr", "/api/login/qr/poll", "/api/folder/
             "/api/folders/mine", "/api/task/status", "/api/health", "/api/tasks",
             "/api/up/search", "/api/up/folders", "/api/video/search", "/api/video/tags",
             "/api/video/info", "/api/video/parts", "/api/import/sources", "/api/draft/load", "/api/prefs",
-            "/api/sort/strategies", "/api/system/theme", "/api/update/check"}
+            "/api/sort/strategies", "/api/system/theme", "/api/update/check", "/api/update/releases"}
 
 
 # ==========================================================================

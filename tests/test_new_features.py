@@ -78,4 +78,19 @@ class NewFeatures(unittest.TestCase):
             asset['browser_download_url']='https://example.com/malicious.exe'
             self.assertFalse(updater.latest('2.0.1')['can_install'])
 
+    def test_recent_versions_skip_invalid_and_preserve_notes(self):
+        asset = {'name':'BiliFav-Studio-Setup-v1.1.exe', 'size':3,
+                 'digest':'sha256:'+hashlib.sha256(b'abc').hexdigest(),
+                 'browser_download_url':'https://github.com/WSxiake/BiliFavStudio/releases/download/v1.1/BiliFav-Studio-Setup-v1.1.exe'}
+        response=Mock(); response.json.return_value=[{'tag_name':'v1.1','assets':[asset],'body':'更新说明'}, {'tag_name':'weird'}]
+        with patch.object(updater.requests,'get',return_value=response):
+            rows=updater.recent('1.12.0')
+        self.assertEqual(len(rows),1); self.assertTrue(rows[0]['downgrade']); self.assertEqual(rows[0]['notes'],'更新说明')
+
+    def test_downgrade_requires_explicit_confirmation(self):
+        info={'version':'v1.1','current':False,'can_install':True,'downgrade':True}
+        with patch('sys.frozen',True,create=True), patch.object(updater,'recent',return_value=[info]), patch.object(updater,'download') as download:
+            result=server.api_update_install({'version':'v1.1'}, {})
+        self.assertFalse(result['ok']); download.assert_not_called()
+
 if __name__ == '__main__': unittest.main()
