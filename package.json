@@ -1,7 +1,7 @@
 {
   "name": "bilifav-studio-checks",
   "private": true,
-  "version": "1.12.0",
+  "version": "1.13.0",
   "scripts": {
     "test": "node tests/ui/efficiency.cjs && node tests/ui/draft-conflict.cjs && node tests/ui/video-parts.cjs && node tests/ui/video-parts-auto.cjs && node tests/ui/storage-blocked.cjs && node tests/ui/import-sources.cjs && node tests/ui/new-features.cjs"
   },

@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import math
 import json
 import mimetypes
 import os
@@ -939,6 +941,122 @@ def api_folder_search_cache(body: Dict[str, Any], query: Dict[str, Any]) -> Dict
     return {"ok": True, "folders": folders, "missing": missing}
 
 
+_SEGMENT_READ_LOCK = threading.Lock()
+_SEGMENT_COOLDOWN = 1800
+
+
+def read_folder_segment(media_id: int, query: Dict[str, Any]) -> Dict[str, Any]:
+    """One user-requested batch, with a separate read-only checkpoint."""
+    try:
+        pages = int(query.get("pages", 5))
+        interval = float(query.get("interval", 1.5))
+        if not 1 <= pages <= 10 or not math.isfinite(interval) or not 1 <= interval <= 10:
+            raise ValueError()
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "每段可读 1–10 页，请求间隔须为 1–10 秒"}
+
+    CTX.ensure_loaded()
+    session = CTX.client.s.cookies.get("SESSDATA")
+    if not session:
+        return need_login_payload()
+    account = CTX.client.s.cookies.get("DedeUserID") or session
+    identity = hashlib.sha256(account.encode()).hexdigest()[:24]
+    if not _SEGMENT_READ_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "另一段收藏夹正在读取，请稍后继续"}
+
+    try:
+        directory = cache_dir()
+        checkpoint = directory / f"partial-{identity}-{media_id}.json"
+        cooldown = directory / "folder-read-cooldown"
+        try:
+            state = json.loads(checkpoint.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        items = state.get("items", [])
+        folder = state.get("folder", {})
+        next_page = state.get("next_page", 1)
+        anchors = state.get("anchors", [])
+        saved_page = next_page
+
+        def snapshot(**extra):
+            if next_page > saved_page:
+                try:
+                    temporary = checkpoint.with_suffix(".tmp")
+                    temporary.write_text(json.dumps({
+                        "items": items, "folder": folder,
+                        "next_page": next_page, "anchors": anchors,
+                    }, ensure_ascii=False), encoding="utf-8")
+                    temporary.replace(checkpoint)
+                except OSError:
+                    extra["message"] = (extra.get("message", "") + " 本段进度未能保存到本机。").strip()
+            return {"ok": True, "partial": True, "items": items,
+                    "folder": folder, "pages": next_page - 1, **extra}
+
+        try:
+            remaining = math.ceil(float(cooldown.read_text()) - time.time())
+        except (OSError, ValueError):
+            remaining = 0
+        if remaining > 0:
+            return snapshot(message=f"B 站已限制请求，软件暂停读取。约 {math.ceil(remaining / 60)} 分钟后可再试。")
+        if query.get("restart") == "1":
+            items, folder, next_page, anchors = [], {}, 1, []
+            checkpoint.unlink(missing_ok=True)
+            saved_page = 1
+
+        def read_page(page):
+            if CTX.client.s.cookies.get("SESSDATA") != session:
+                raise NotLoggedInError("登录账号已变化，请重新打开收藏夹")
+            data = CTX.client.fav_resource_list(media_id, pn=page, ps=CTX.client.PAGE_SIZE, retries=0)
+            if CTX.client.s.cookies.get("SESSDATA") != session:
+                raise NotLoggedInError("登录账号已变化，请重新打开收藏夹")
+            info = data.get("info") or {}
+            rows = data.get("medias")
+            if rows is None and data.get("has_more") is False:
+                rows = []
+            if (info.get("media_count") is None or not isinstance(rows, list)
+                    or not isinstance(data.get("has_more"), bool)
+                    or any(not isinstance(row, dict) or not row.get("id") for row in rows)):
+                raise ValueError("B 站返回的列表不完整")
+            return _folder_brief(info), normalize_items(rows), data["has_more"]
+
+        try:
+            seen = {row["key"] for row in items}
+            with CTX.client.faster(interval, jitter=0):
+                for anchor in anchors:
+                    info, rows, more = read_page(anchor["page"])
+                    if (info["count"] != folder["count"] or not more
+                            or [row["key"] for row in rows] != anchor["keys"]):
+                        return snapshot(changed=True, message="线上列表已变化，请从头读取。")
+                for _ in range(pages):
+                    info, rows, more = read_page(next_page)
+                    keys = [row["key"] for row in rows]
+                    if ((folder and info["count"] != folder["count"]) or seen.intersection(keys)
+                            or len(set(keys)) != len(keys)):
+                        return snapshot(changed=True, message="线上列表已变化，请从头读取。")
+                    if (more and not rows) or (not more and len(items) + len(rows) != info["count"]):
+                        return snapshot(changed=True, message="B 站返回的条目数与收藏夹总数不一致，已暂停整理。")
+                    folder = info
+                    items.extend(rows)
+                    seen.update(keys)
+                    anchor = {"page": next_page, "keys": keys}
+                    anchors = [anchors[0], anchor] if anchors else [anchor]
+                    next_page += 1
+                    if not more:
+                        write_folder_cache(media_id, folder, items)
+                        checkpoint.unlink(missing_ok=True)
+                        return {"ok": True, "folder": folder, "items": items, "pages": next_page - 1}
+        except BiliError as exc:
+            if isinstance(exc, RiskControlError) or exc.code in (352, 412, 429, -429, -509):
+                cooldown.write_text(str(time.time() + _SEGMENT_COOLDOWN), encoding="ascii")
+                return snapshot(message="B 站限制了请求，已停止读取。请至少等 30 分钟再试。")
+            return snapshot(message=friendly_error(exc))
+        except (ValueError, requests.RequestException, OSError) as exc:
+            return snapshot(message=friendly_error(exc))
+        return snapshot()
+    finally:
+        _SEGMENT_READ_LOCK.release()
+
+
 def api_folder_items(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any]:
     """
     拉取某个收藏夹的全部条目（整理顺序用）。
@@ -948,6 +1066,8 @@ def api_folder_items(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, A
     media_id = int(body.get("media_id") or query.get("media_id") or 0)
     if not media_id:
         return {"ok": False, "error": "缺少 media_id"}
+    if query.get("segment") == "1":
+        return read_folder_segment(media_id, query)
     order = str(body.get("order") or "mtime")
     keyword = str(body.get("keyword") or query.get("keyword") or "").strip()
     preview = bool(body.get("preview") or query.get("preview"))

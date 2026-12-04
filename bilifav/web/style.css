@@ -1558,6 +1558,7 @@ body {
 /* 「先显示了前 N 条，正在读剩下的」那条提示 */
 .loading-hint {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 9px;
   margin: 0 22px 10px;

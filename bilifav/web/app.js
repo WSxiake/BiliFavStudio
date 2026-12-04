@@ -1100,14 +1100,56 @@
   let sortLoadVersion = 0;
   let sortLoadPending = 0;
   let sortReadQueue = Promise.resolve();
-  function readSortFolderRemote(mediaId, isCurrent) {
+  function folderReadSettings() {
+    try { return JSON.parse(PREFS.ui.folderRead || '{}') || {}; } catch (_) { return {}; }
+  }
+  $('#folder-read-settings').addEventListener('click', async () => {
+    const settings = folderReadSettings();
+    const values = await openModal({
+      title: '收藏夹读取设置',
+      desc: '访问 B 站时生效。每段读完会停下，点击继续才会再请求。',
+      body: `<label class="field">请求间隔（秒，1–10）<input class="inp" id="folder-read-interval" type="number" min="1" max="10" step="0.5" value="${Number(settings.interval) || 1.5}"></label>
+        <label class="field">每段新读取的页数（1–10）<input class="inp" id="folder-read-pages" type="number" min="1" max="10" step="1" value="${Number(settings.pages) || 5}"></label>`,
+      okText: '保存',
+      collect: () => {
+        const interval = $('#folder-read-interval'), pages = $('#folder-read-pages');
+        if (!interval.value || !pages.value || !interval.checkValidity() || !pages.checkValidity()) {
+          toast('请在允许范围内填写读取设置', 'warn'); return false;
+        }
+        return {interval: interval.valueAsNumber, pages: pages.valueAsNumber};
+      },
+    });
+    if (values) await savePrefs({ui: {folderRead: JSON.stringify(values)}});
+  });
+
+  function showPartialRead(mediaId, data, cached) {
+    clearLoadingHint();
+    const el = document.createElement('div');
+    el.id = 'sort-loading-hint';
+    el.className = 'loading-hint';
+    const total = Number(data.folder?.count);
+    el.innerHTML = `<span role="status">已读取 ${data.items.length}${total ? ` / ${total}` : ''} 条 · 仅预览${data.message ? ' · ' + esc(data.message) : ''}</span>
+      <button class="lh-btn" data-read-next>${data.changed ? '从头读取' : '继续读取'}</button>
+      <button class="lh-btn" data-read-settings>读取设置</button>
+      ${cached ? '<button class="lh-btn" data-read-cache>使用完整缓存</button>' : ''}`;
+    $('#sort-list').before(el);
+    el.querySelector('[data-read-next]').onclick = () => loadSortFolder(mediaId, true, !!data.changed, true);
+    el.querySelector('[data-read-settings]').onclick = () => $('#folder-read-settings').click();
+    if (cached) el.querySelector('[data-read-cache]').onclick = () => loadSortFolder(mediaId);
+  }
+
+  function readSortFolderRemote(mediaId, isCurrent, restart) {
+    const settings = folderReadSettings();
+    const query = new URLSearchParams({media_id: mediaId, segment: '1',
+      pages: settings.pages ?? 5, interval: settings.interval ?? 1.5});
+    if (restart) query.set('restart', '1');
     // 快速连点时只保留最后一个等待中的读取；不并发排队拉取已经离开的收藏夹。
     const request = sortReadQueue.catch(() => {}).then(() => isCurrent()
-      ? api(`/api/folder/items?media_id=${mediaId}`) : null);
+      ? api(`/api/folder/items?${query}`) : null);
     sortReadQueue = request.catch(() => {});
     return request;
   }
-  async function loadSortFolder(mediaId, force = false) {
+  async function loadSortFolder(mediaId, force = false, restart = false, keepPreview = false) {
     if (sortModeSaving) { toast('正在保存整理，请稍等', 'info'); return; }
     if (force && sortLoadPending && Number(S.sort.folder?.media_id) === Number(mediaId)) {
       toast('这个收藏夹正在读取，请稍等；已有缓存时可以先使用缓存', 'info'); return;
@@ -1140,8 +1182,9 @@
     S.sort.filter = ''; S.sort.stack = []; S.sort.redo = []; S.sort.locked = new Set();
     $('#sort-filter').value = ''; resetDateFilter(true);
     clearLoadingHint();
-    $('#sort-list').innerHTML = `<div class="empty"><img class="em-img em-img-lg" src="${READING_IMAGE}" alt="">
+    if (!keepPreview) $('#sort-list').innerHTML = `<div class="empty"><img class="em-img em-img-lg" src="${READING_IMAGE}" alt="">
       <p>正在读取收藏夹…</p><p class="plain">首次读取或刷新需要等待 B 站返回，已缓存的收藏夹会优先打开。</p></div>`;
+    else showLoadingHint(S.sort.items.length, true);
     let cached = null;
     try { cached = await api(`/api/folder/cache?media_id=${mediaId}`); } catch (_) {}
     if (!isCurrent()) return;
@@ -1154,9 +1197,19 @@
     }
     try {
       const data = fresh ? {folder: {...cached.folder, ...meta}, items: cached.items}
-        : await readSortFolderRemote(mediaId, isCurrent);
+        : await readSortFolderRemote(mediaId, isCurrent, restart);
       if (!isCurrent() || !data) return;
       clearLoadingHint();
+      if (data.partial) {
+        S.sort.items = data.items;
+        S.sort.original = data.items.map(it => it.key);
+        S.sort.order = S.sort.original.slice();
+        S.sort.extra = []; S.sort.deleted = new Set(); S.sort.page = 1;
+        S.sort.loadedCount = data.items.length;
+        renderSortList(); updateSortStats();
+        showPartialRead(mediaId, data, cacheUsable);
+        return;
+      }
       S.sort.folder = {...data.folder, media_id: Number(mediaId)};
       S.sort.items = data.items || [];
       S.sort.extra = []; S.sort.deleted = new Set();
@@ -1808,7 +1861,7 @@ av12345"></textarea>
     logout: focusStep('menu', '#login-logout', '退出当前账号', '退出会清除本机登录凭证，下次使用需重新登录。关闭软件窗口不会自动退出账号。'),
 
     foldersOpen: focusStep(null, '#fav-drawer-open', '打开收藏夹', '点左上角「收藏夹」，在展开的列表里选择要查看的收藏夹。'),
-    folderChoose: focusStep(null, '#fav-list [data-fav]', '选择一个收藏夹', '点击要查看的收藏夹，优先打开近期的完整缓存；首次读取需等待 B 站返回完整内容。', { panel: 'folders' }),
+    folderChoose: focusStep(null, '#fav-list [data-fav]', '选择一个收藏夹', '点击要查看的收藏夹，优先使用完整缓存。首次读取时每段读完会先显示已读视频，点「继续读取」可读下一段。', { panel: 'folders' }),
     folderSearch: focusStep(null, '#fav-search', '先查本地收藏夹缓存', '输入关键词，先查收藏夹名称和已缓存视频的标题 / UP 主。下方会标明缓存覆盖范围和时间；未缓存及最新变动可用「在线补查」查询。', { panel: 'folders', include: '#fav-scan-online' }),
     folderOrder: focusStep(null, '#fav-list [data-fav]', '调整收藏夹列表顺序', '清空搜索后，可拖动收藏夹条目调整列表顺序。这里只保存软件内的顺序，不修改 B 站网页或 App 上的收藏夹排列。', { panel: 'folders' }),
     folderNew: focusStep(null, '#fav-list [data-fav-new]', '新建收藏夹', '点这里填写名称等信息，确认后创建线上收藏夹。', { panel: 'folders' }),

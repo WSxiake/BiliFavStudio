@@ -533,6 +533,8 @@ class BiliClient:
         content_type: int = 0,
         keyword: str = "",
         tid: int = 0,
+        *,
+        retries: int = 4,
     ) -> Dict[str, Any]:
         """
         收藏夹内容明细（分页）。
@@ -553,7 +555,7 @@ class BiliClient:
             "platform": "web",
         }
         data = self._request(
-            "GET", f"{API_BASE}/x/v3/fav/resource/list", params=params
+            "GET", f"{API_BASE}/x/v3/fav/resource/list", params=params, retries=retries
         )
         return data if isinstance(data, dict) else {}
 
