@@ -9261,12 +9261,13 @@ av12345"></textarea>
     } finally { updateChecking = false; manualUpdateRequested = false; }
   }
   $('#update-check').addEventListener('click', () => checkUpdates(true));
-  $('#update-notices').addEventListener('change', (event) => {
-    queueUiSave('updateNotices', event.target.checked ? 'on' : 'off');
+  function setUpdateNotices(enabled) {
+    queueUiSave('updateNotices', enabled ? 'on' : 'off');
     refreshUpdateNotices();
     void flushUiSave();
-    if (updateNoticesEnabled()) void checkUpdates();
-  });
+    if (enabled) void checkUpdates();
+  }
+  $('#update-notices').addEventListener('change', (event) => setUpdateNotices(event.target.checked));
   $('#about-github').addEventListener('click', async () => { try { await api('/api/open-project', {}); } catch (err) { toast(err.message, 'err'); } });
   async function installRelease(info) {
     if (!info || info.current || !info.can_install) return;
@@ -9287,7 +9288,15 @@ av12345"></textarea>
     const rows = data.releases || [];
     const first = rows.find(r => r.available && r.can_install) || rows.find(r => !r.current && r.can_install);
     const body = `<div class="release-list">${rows.map(r => `<label class="release-row"><input type="radio" name="release-version" value="${esc(r.version)}" ${r === first ? 'checked' : ''} ${r.current || !r.can_install ? 'disabled' : ''}> <b>${esc(r.version)}</b> ${r.current ? '（当前版本）' : r.downgrade ? '（旧版本）' : '（可更新）'}${!r.current && !r.can_install ? ' · 安装包不可用' : ''}<pre>${esc(r.notes || '没有更新说明')}</pre></label>`).join('') || '<p>暂无发布记录</p>'}</div>`;
-    const selected = await openModal({title:'版本与更新记录', desc:'更新说明来自 GitHub。选择版本后可下载安装；旧版本可能不兼容当前数据。', body, okText:'安装所选版本', collect:() => {
+    const buttons = [{id:'modal-cancel', text:'关闭', kind:'plain', onClick: () => closeModal(false)}];
+    if (updateNoticesEnabled()) {
+      buttons.push({id:'update-dismiss', text:'不再提示', kind:'plain', onClick: () => {
+        setUpdateNotices(false);
+        closeModal(false);
+      }});
+    }
+    buttons.push({id:'modal-ok', text:'安装所选版本', kind:'solid', disabled: !first, onClick: okClicked});
+    const selected = await openModal({title:'版本与更新记录', desc:'更新说明来自 GitHub。选择版本后可下载安装；旧版本可能不兼容当前数据。', body, buttons, collect:() => {
       const value = $('#modal-body input[name="release-version"]:checked')?.value;
       if (!value) { toast('请选择要安装的版本', 'warn'); return false; }
       return value;
