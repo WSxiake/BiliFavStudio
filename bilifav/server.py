@@ -27,6 +27,7 @@ import time
 import traceback
 import webbrowser
 from collections import deque
+from contextlib import nullcontext
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -945,6 +946,20 @@ _SEGMENT_READ_LOCK = threading.Lock()
 _SEGMENT_COOLDOWN = 1800
 
 
+def folder_read_cooldown_seconds() -> int:
+    try:
+        until = float((cache_dir() / "folder-read-cooldown").read_text(encoding="ascii"))
+        return max(0, math.ceil(until - time.time())) if math.isfinite(until) else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def save_folder_read_cooldown() -> None:
+    (cache_dir() / "folder-read-cooldown").write_text(
+        str(time.time() + _SEGMENT_COOLDOWN), encoding="ascii"
+    )
+
+
 def read_folder_segment(media_id: int, query: Dict[str, Any]) -> Dict[str, Any]:
     """One user-requested batch, with a separate read-only checkpoint."""
     try:
@@ -967,7 +982,6 @@ def read_folder_segment(media_id: int, query: Dict[str, Any]) -> Dict[str, Any]:
     try:
         directory = cache_dir()
         checkpoint = directory / f"partial-{identity}-{media_id}.json"
-        cooldown = directory / "folder-read-cooldown"
         try:
             state = json.loads(checkpoint.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -977,6 +991,7 @@ def read_folder_segment(media_id: int, query: Dict[str, Any]) -> Dict[str, Any]:
         next_page = state.get("next_page", 1)
         anchors = state.get("anchors", [])
         saved_page = next_page
+        mismatch = state.get("mismatch", "")
 
         def snapshot(**extra):
             if next_page > saved_page:
@@ -984,7 +999,7 @@ def read_folder_segment(media_id: int, query: Dict[str, Any]) -> Dict[str, Any]:
                     temporary = checkpoint.with_suffix(".tmp")
                     temporary.write_text(json.dumps({
                         "items": items, "folder": folder,
-                        "next_page": next_page, "anchors": anchors,
+                        "next_page": next_page, "anchors": anchors, "mismatch": mismatch,
                     }, ensure_ascii=False), encoding="utf-8")
                     temporary.replace(checkpoint)
                 except OSError:
@@ -992,16 +1007,16 @@ def read_folder_segment(media_id: int, query: Dict[str, Any]) -> Dict[str, Any]:
             return {"ok": True, "partial": True, "items": items,
                     "folder": folder, "pages": next_page - 1, **extra}
 
-        try:
-            remaining = math.ceil(float(cooldown.read_text()) - time.time())
-        except (OSError, ValueError):
-            remaining = 0
+        remaining = folder_read_cooldown_seconds()
         if remaining > 0:
             return snapshot(message=f"B 站已限制请求，软件暂停读取。约 {math.ceil(remaining / 60)} 分钟后可再试。")
         if query.get("restart") == "1":
             items, folder, next_page, anchors = [], {}, 1, []
             checkpoint.unlink(missing_ok=True)
             saved_page = 1
+            mismatch = ""
+        if mismatch:
+            return snapshot(changed=True, message=mismatch)
 
         def read_page(page):
             if CTX.client.s.cookies.get("SESSDATA") != session:
@@ -1033,8 +1048,8 @@ def read_folder_segment(media_id: int, query: Dict[str, Any]) -> Dict[str, Any]:
                     if ((folder and info["count"] != folder["count"]) or seen.intersection(keys)
                             or len(set(keys)) != len(keys)):
                         return snapshot(changed=True, message="线上列表已变化，请从头读取。")
-                    if (more and not rows) or (not more and len(items) + len(rows) != info["count"]):
-                        return snapshot(changed=True, message="B 站返回的条目数与收藏夹总数不一致，已暂停整理。")
+                    if more and not rows:
+                        return snapshot(message="B 站返回空页但列表尚未结束，已暂停读取。")
                     folder = info
                     items.extend(rows)
                     seen.update(keys)
@@ -1042,12 +1057,19 @@ def read_folder_segment(media_id: int, query: Dict[str, Any]) -> Dict[str, Any]:
                     anchors = [anchors[0], anchor] if anchors else [anchor]
                     next_page += 1
                     if not more:
+                        if len(items) != info["count"]:
+                            mismatch = (f"B 站已返回最后一页，共读取 {len(items)} 条，"
+                                        f"收藏夹显示 {info['count']} 条。已保留全部已读视频，仅供预览。")
+                            return snapshot(changed=True, message=mismatch)
                         write_folder_cache(media_id, folder, items)
                         checkpoint.unlink(missing_ok=True)
                         return {"ok": True, "folder": folder, "items": items, "pages": next_page - 1}
         except BiliError as exc:
             if isinstance(exc, RiskControlError) or exc.code in (352, 412, 429, -429, -509):
-                cooldown.write_text(str(time.time() + _SEGMENT_COOLDOWN), encoding="ascii")
+                try:
+                    save_folder_read_cooldown()
+                except OSError:
+                    return snapshot(message="B 站限制了请求，已停止读取。冷却时间未能保存，请稍后再试。")
                 return snapshot(message="B 站限制了请求，已停止读取。请至少等 30 分钟再试。")
             return snapshot(message=friendly_error(exc))
         except (ValueError, requests.RequestException, OSError) as exc:
@@ -1068,6 +1090,25 @@ def api_folder_items(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, A
         return {"ok": False, "error": "缺少 media_id"}
     if query.get("segment") == "1":
         return read_folder_segment(media_id, query)
+    if query.get("metadata") == "1":
+        CTX.ensure_loaded()
+        remaining = folder_read_cooldown_seconds()
+        if remaining:
+            return {"ok": False, "error": f"仍在限流冷却中，约 {math.ceil(remaining / 60)} 分钟后可继续"}
+        try:
+            with CTX.client.stop_on_rate_limit():
+                info = CTX.client.fav_folder_info(media_id)
+            if not info or info.get("media_count") is None:
+                return {"ok": False, "error": "B 站未返回收藏夹条目数"}
+            return {"ok": True, "folder": _folder_brief(info)}
+        except RiskControlError as exc:
+            try:
+                save_folder_read_cooldown()
+            except OSError:
+                pass
+            return {"ok": False, "error": friendly_error(exc)}
+        except Exception as exc:
+            return {"ok": False, "error": friendly_error(exc)}
     order = str(body.get("order") or "mtime")
     keyword = str(body.get("keyword") or query.get("keyword") or "").strip()
     preview = bool(body.get("preview") or query.get("preview"))
@@ -1971,32 +2012,51 @@ def api_copy_start(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any
         return {"ok": False, "error": "源和目标撞在同一个收藏夹上了，换一个吧"}
 
     options = body.get("options") or {}
+    long_mode = options.get("long_mode") is True
+    if long_mode:
+        remaining = folder_read_cooldown_seconds()
+        if remaining:
+            return {"ok": False, "error": f"仍在限流冷却中，约 {math.ceil(remaining / 60)} 分钟后可继续"}
 
     def _num(key: str, default: float, low: float, high: float) -> float:
         try:
             value = float(options.get(key, default))
         except (TypeError, ValueError):
             value = default
-        return max(low, min(high, value))
+        return max(low, min(high, value)) if math.isfinite(value) else default
 
     opts = CopyOptions(
         order=str(options.get("order") or "mtime"),
-        content_type=int(options.get("content_type") or 2),
-        batch_size=max(1, min(20, int(options.get("batch_size") or 1))),
-        delay=_num("delay", 1.5, 0.3, 15.0),
+        content_type=int(options.get("content_type", 2)),
+        batch_size=1 if long_mode else max(1, min(20, int(options.get("batch_size") or 1))),
+        delay=_num("long_write_delay", 3, 2, 30) if long_mode else _num("delay", 1.5, 0.3, 15.0),
         jitter=_num("jitter", 0.6, 0.0, 8.0),
         skip_invalid=bool(options.get("skip_invalid", True)),
         prescan_target=bool(options.get("prescan_target", True)),
         max_consecutive_failures=int(options.get("max_consecutive_failures") or 12),
+        long_mode=long_mode,
+        read_delay=_num("long_read_delay", 2, 1.5, 15),
+        read_pages=int(_num("long_read_pages", 5, 1, 20)),
+        read_rest=_num("long_read_rest", 20, 10, 120),
     )
 
     try:
-        account = CTX.client.my_account()
-        if not account.get("is_login"):
-            return need_login_payload()
-        my_mid = int(account["mid"])
-        src_info = CTX.client.fav_folder_info(source_id) if source_kind == 'folder' else None
-        tgt_info = CTX.client.fav_folder_info(target_id)
+        policy = CTX.client.stop_on_rate_limit() if long_mode else nullcontext()
+        pace = CTX.client.faster(opts.read_delay) if long_mode else nullcontext()
+        with policy, pace:
+            account = CTX.client.my_account()
+            if not account.get("is_login"):
+                return need_login_payload()
+            my_mid = int(account["mid"])
+            src_info = CTX.client.fav_folder_info(source_id) if source_kind == 'folder' else None
+            tgt_info = CTX.client.fav_folder_info(target_id)
+    except RiskControlError as exc:
+        if long_mode:
+            try:
+                save_folder_read_cooldown()
+            except OSError:
+                pass
+        return {"ok": False, "error": friendly_error(exc)}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": friendly_error(exc)}
 
@@ -2031,6 +2091,11 @@ def api_copy_start(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any
         hub.attach(engine)
         try:
             reason = engine.run()
+            if long_mode and reason == "risk":
+                try:
+                    save_folder_read_cooldown()
+                except OSError:
+                    hub.log("限流后已停止，冷却时间未能保存，请稍后手动继续", "warn")
         finally:
             CTX.client.set_cancel(None)
             clear_folder_cache(target_id)

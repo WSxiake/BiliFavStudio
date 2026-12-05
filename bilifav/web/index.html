@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BiliFav Studio · 大肥鱼的收藏夹整理小站</title>
-<link rel="stylesheet" href="/static/style.css?v=1.13.0">
-<link rel="stylesheet" href="/static/frames.css?v=1.13.0">
+<link rel="stylesheet" href="/static/style.css?v=1.14.0">
+<link rel="stylesheet" href="/static/frames.css?v=1.14.0">
   <!-- 两种格式都给：有的场合（比如浏览器应用模式的任务栏）认 .ico -->
   <link rel="icon" type="image/png" href="/static/favicon.png">
   <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
@@ -81,7 +81,7 @@
       </button>
       <span class="app-name">BiliFav Studio</span>
       <span class="app-sub">大肥鱼的收藏夹整理小站</span>
-      <button class="app-version-button" id="version-updates" type="button" title="查看版本与更新记录"><span class="app-version" id="top-version">v1.13</span><span class="update-badge hidden" id="update-badge"><b>!</b> 有更新</span></button>
+      <button class="app-version-button" id="version-updates" type="button" title="查看版本与更新记录"><span class="app-version" id="top-version">v1.14</span><span class="update-badge hidden" id="update-badge"><b>!</b> 有更新</span></button>
     </div>
 
     <div class="tb-right">
@@ -372,9 +372,20 @@
               <option value="view">按播放量</option>
             </select>
           </label>
-          <label class="opt"><span>每条间隔（秒）</span>
+          <label class="opt" id="copy-opt-delay-label"><span>每条间隔（秒）</span>
             <input type="number" id="copy-opt-delay" value="1.5" min="0.3" max="15" step="0.1">
           </label>
+        </div>
+        <label class="switch" id="copy-long-mode-label">
+          <input type="checkbox" id="copy-long-mode" aria-controls="copy-long-settings">
+          <span class="track"></span>
+          <span class="txt">长收藏夹搬运<small>预计要搬运 500 条以上，或数量不清楚但明显很多时，建议开启</small></span>
+        </label>
+        <div class="opt-grid hidden" id="copy-long-settings">
+          <label class="opt"><span>读取间隔（秒）</span><input type="number" id="copy-long-read-delay" value="2" min="1.5" max="15" step="0.5"></label>
+          <label class="opt"><span>每段读取页数</span><input type="number" id="copy-long-read-pages" value="5" min="1" max="20" step="1"></label>
+          <label class="opt"><span>段间等待（秒）</span><input type="number" id="copy-long-read-rest" value="20" min="10" max="120" step="1"></label>
+          <label class="opt"><span>每条收藏间隔（秒）</span><input type="number" id="copy-long-write-delay" value="3" min="2" max="30" step="0.5"></label>
         </div>
         <label class="switch" id="copy-opt-prescan-label">
           <input type="checkbox" id="copy-opt-prescan" checked>
@@ -752,9 +763,9 @@
 </div>
 
 <script>window.__TOKEN__ = "__DSH_TOKEN__";</script>
-<script src="/static/icon-theme.js?v=1.13.0"></script>
-<script src="/static/draft-codec.js?v=1.13.0"></script>
-<script src="/static/app.js?v=1.13.0"></script>
+<script src="/static/icon-theme.js?v=1.14.0"></script>
+<script src="/static/draft-codec.js?v=1.14.0"></script>
+<script src="/static/app.js?v=1.14.0"></script>
 
 <!-- ===================== 新手教程：圆形入口 + 分步浮层 ===================== -->
 <div class="tut-mask" id="tut-mask"></div>

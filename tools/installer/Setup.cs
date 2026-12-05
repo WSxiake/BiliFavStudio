@@ -13,9 +13,9 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("BiliFav Studio 安装程序")]
 [assembly: AssemblyProduct("BiliFav Studio")]
-[assembly: AssemblyDescription("BiliFav Studio v1.13.0 安装向导")]
-[assembly: AssemblyVersion("1.13.0.0")]
-[assembly: AssemblyFileVersion("1.13.0.0")]
+[assembly: AssemblyDescription("BiliFav Studio v1.14.0 安装向导")]
+[assembly: AssemblyVersion("1.14.0.0")]
+[assembly: AssemblyFileVersion("1.14.0.0")]
 
 namespace BiliFavSetup
 {
@@ -23,7 +23,7 @@ namespace BiliFavSetup
     {
         private const string AppName = "BiliFav Studio";
         private const string AppExe = "BiliFav Studio.exe";
-        private const string Version = "1.13.0";
+        private const string Version = "1.14.0";
 
         [STAThread]
         private static void Main(string[] args)
@@ -423,7 +423,7 @@ namespace BiliFavSetup
 
             Controls.Add(new Label
             {
-                Text = "1.13.0 · 数据保存在安装目录的 data 文件夹",
+                Text = "1.14.0 · 数据保存在安装目录的 data 文件夹",
                 ForeColor = Color.FromArgb(143, 166, 188),
                 AutoSize = true,
                 Location = new Point(27, 392),

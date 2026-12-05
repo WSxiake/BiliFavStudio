@@ -235,6 +235,16 @@ class BiliClient:
         finally:
             self._request_pace.no_write_retries = old
 
+    @contextlib.contextmanager
+    def stop_on_rate_limit(self):
+        """For a long task, stop on a limit and leave retries to the user."""
+        old = getattr(self._request_pace, "stop_on_rate_limit", False)
+        self._request_pace.stop_on_rate_limit = True
+        try:
+            yield
+        finally:
+            self._request_pace.stop_on_rate_limit = old
+
     # ---------------- 请求 ----------------
     @property
     def csrf(self) -> str:
@@ -255,7 +265,8 @@ class BiliClient:
         signed: bool = False,
         retries: int = 4,
     ) -> Any:
-        if method.upper() != "GET" and getattr(self._request_pace, "no_write_retries", False):
+        stop_on_limit = getattr(self._request_pace, "stop_on_rate_limit", False)
+        if stop_on_limit or (method.upper() != "GET" and getattr(self._request_pace, "no_write_retries", False)):
             retries = 0
         if need_csrf:
             token = self.csrf
@@ -284,6 +295,8 @@ class BiliClient:
 
             if resp.status_code == 412:
                 raise RiskControlError(412, "触发 B 站风控（HTTP 412），请冷却至少 30 分钟")
+            if stop_on_limit and resp.status_code == 429:
+                raise RiskControlError(429, "B 站限制了请求频率（HTTP 429）")
             if resp.status_code in (429, 500, 502, 503, 504):
                 last_error = BiliError(resp.status_code, f"HTTP {resp.status_code}")
                 if attempt >= retries:
@@ -304,7 +317,7 @@ class BiliClient:
             if code == 0:
                 return payload.get("data")
 
-            if code in (-352, -412):
+            if code in (-352, -412) or (stop_on_limit and code in (352, 412, 429, -429, -509)):
                 raise RiskControlError(code, message or "风控校验失败")
 
             if code == -101:

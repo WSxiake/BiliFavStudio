@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -52,6 +53,10 @@ class CopyOptions:
     prescan_target: bool = False   # 复制前先扫目标收藏夹，避免重复添加
     max_consecutive_failures: int = 12   # 连续失败达到此数则熔断
     save_every: int = 1            # 每处理多少条落盘一次
+    long_mode: bool = False
+    read_delay: float = 2.0
+    read_pages: int = 5
+    read_rest: float = 20.0
 
 
 class EngineStopped(Exception):
@@ -90,7 +95,8 @@ class CopyEngine:
         self._counter = {"done": 0, "dup": 0, "invalid": 0, "failed": 0}
 
         client.set_cancel(self.stop_flag)
-        client.set_delay(options.delay, options.jitter)
+        if not options.long_mode:
+            client.set_delay(options.delay, options.jitter)
 
     # ---------------- 线程控制 ----------------
     def stop(self) -> None:
@@ -117,6 +123,15 @@ class CopyEngine:
             time.sleep(0.1)
         if self.stop_flag.is_set():
             raise Cancelled()
+
+    def _rest_after_page(self, page: int) -> None:
+        if not self.opts.long_mode or page % self.opts.read_pages:
+            return
+        seconds = self.opts.read_rest
+        self._log(f"已读取 {page} 页，等待 {seconds:g} 秒后继续")
+        if self.stop_flag.wait(seconds):
+            raise Cancelled()
+        self._gate()
 
     # ---------------- 事件 ----------------
     def _event(self, kind: str, **payload: Any) -> None:
@@ -189,6 +204,11 @@ class CopyEngine:
             idx["pages_fetched"] = int(idx.get("pages_fetched") or 0) + 1
             has_more = bool(data.get("has_more"))
 
+            if self.opts.long_mode and has_more and not medias:
+                idx["next_page"] = page
+                idx["pages_fetched"] -= 1
+                raise EngineStopped("B 站返回空页但列表尚未结束，已暂停搬运")
+
             # 统一按 order=mtime 时列表可能动态变化，这里一旦某页全空就认为到底了
             if not medias:
                 has_more = False
@@ -208,6 +228,7 @@ class CopyEngine:
 
             if not has_more:
                 break
+            self._rest_after_page(page)
             page += 1
 
         idx["complete"] = True
@@ -235,7 +256,8 @@ class CopyEngine:
         keys: List[str] = []
         try:
             self._gate()
-            with self.client.faster(0.5):
+            pace = nullcontext() if self.opts.long_mode else self.client.faster(0.5)
+            with pace:
                 keys = self.client.fav_resource_keys(target_id)
         except (Cancelled, RiskControlError, NotLoggedInError):
             raise
@@ -262,6 +284,7 @@ class CopyEngine:
                 page += 1
                 if page > 20000:
                     break
+                self._rest_after_page(page - 1)
 
         hit = 0
         for item in self.state.items:
@@ -280,15 +303,18 @@ class CopyEngine:
         self._counter = {"done": 0, "dup": 0, "invalid": 0, "failed": 0}
 
         try:
-            self._event("state", text="建索引")
-            self.build_index()
-
-            if self.opts.prescan_target:
-                self._event("state", text="预扫目标")
-                self.prescan_target()
-
-            self._event("state", text="复制中")
-            reason = self._copy_all()
+            with self.client.stop_on_rate_limit() if self.opts.long_mode else nullcontext():
+                read_pace = self.client.faster(self.opts.read_delay) if self.opts.long_mode else nullcontext()
+                with read_pace:
+                    self._event("state", text="建索引")
+                    self.build_index()
+                    if self.opts.prescan_target:
+                        self._event("state", text="预扫目标")
+                        self.prescan_target()
+                write_pace = self.client.faster(self.opts.delay, self.opts.jitter) if self.opts.long_mode else nullcontext()
+                with write_pace:
+                    self._event("state", text="复制中")
+                    reason = self._copy_all()
         except Cancelled:
             self.state.save()
             self._log("已停止，进度已保存，下次可以接着跑", "warn")
@@ -521,6 +547,7 @@ class UpCopyEngine(CopyEngine):
                 break
             if not page_rows:
                 raise EngineStopped('投稿列表提前结束，未开始收藏')
+            self._rest_after_page(page)
         else:
             raise EngineStopped('投稿超过读取上限，未开始收藏')
         idx.update(items=rows, complete=True, next_page=1, pages_fetched=page)

@@ -48,3 +48,42 @@ class FolderSegmentsTest(unittest.TestCase):
         self.segment()
         self.assertTrue(self.segment()["changed"])
         self.assertIsNone(server.read_folder_cache(42))
+
+    def test_short_final_page_is_kept_for_preview_after_reopening(self):
+        self.read.side_effect = [page([1, 2], True), page([3], False)]
+        result = self.segment("2")
+        self.assertTrue(result["partial"])
+        self.assertTrue(result["changed"])
+        self.assertEqual([item["avid"] for item in result["items"]], [1, 2, 3])
+        self.assertEqual(self.segment()["items"], result["items"])
+        self.assertEqual(self.read.call_count, 2)
+        self.assertIsNone(server.read_folder_cache(42))
+
+    def test_empty_nonfinal_page_can_be_retried(self):
+        self.read.side_effect = [page([], True), page([1, 2], False, count=2)]
+        self.assertTrue(self.segment()["partial"])
+        self.assertEqual(len(self.segment()["items"]), 2)
+        self.assertEqual([call.kwargs["pn"] for call in self.read.call_args_list], [1, 1])
+
+    def test_large_folder_keeps_all_13221_returned_entries(self):
+        reported, returned = 13_568, 13_221
+
+        def short_response(media_id, *, pn, ps, retries):
+            start = (pn - 1) * ps
+            end = min(start + ps, returned)
+            return page(range(start + 1, end + 1), end < returned, reported)
+
+        self.read.side_effect = short_response
+        previous = 0
+        for _ in range(35):
+            before = self.read.call_count
+            result = self.segment("10")
+            self.assertLessEqual(self.read.call_count - before, 12)  # Ten new pages, at most two rechecks.
+            self.assertGreater(len(result["items"]), previous)
+            previous = len(result["items"])
+            if result.get("changed"):
+                break
+        self.assertEqual(previous, returned)
+        self.assertTrue(result["partial"])
+        self.assertTrue(result["changed"])
+        self.assertIsNone(server.read_folder_cache(42))

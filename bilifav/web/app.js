@@ -937,17 +937,33 @@
     }
   }
 
+  $('#copy-long-mode').addEventListener('change', (event) => {
+    const enabled = event.target.checked;
+    $('#copy-long-settings').classList.toggle('hidden', !enabled);
+    $('#copy-opt-delay-label').classList.toggle('hidden', enabled);
+  });
+
   $('#copy-start').addEventListener('click', async () => {
     if (!await requireLogin()) return;
     const src = S.copy.source, tgt = S.folders.find((f) => f.media_id === S.copy.target);
     if (!src || !tgt) { toast('源和目标都得选好', 'warn'); return; }
+    const longMode = $('#copy-long-mode').checked;
+    const fields = [...$('#copy-long-settings').querySelectorAll('input')];
+    if (longMode && fields.some(field => !field.value || !field.checkValidity())) {
+      toast('请检查长收藏夹搬运的间隔和页数', 'warn');
+      return;
+    }
+    const [readDelay, readPages, rest, writeDelay] = fields.map(field => field.valueAsNumber);
+    const modeHint = longMode
+      ? `已开启长收藏夹搬运：每 ${readDelay} 秒读取一页，每 ${readPages} 页等待 ${rest} 秒，每条收藏间隔 ${writeDelay} 秒。`
+      : '当前使用普通搬运。预计 500 条以上，或数量不清楚但明显很多时，可以返回开启「长收藏夹搬运」。';
 
     const ok = await confirmBox(
       '要开始搬了哦 🐳',
       `把「${esc(src.title)}」里的内容搬进你的「${esc(tgt.title)}」。<br><br>
        搬的过程中可以随时暂停或者停掉，进度会存着，下次接着跑。<br>
-       因为要限速，几百条大概得十几分钟，别着急～`,
-      '出发'
+       ${modeHint}`,
+      longMode ? '确认长时间搬运' : '确认普通搬运'
     );
     if (!ok) return;
 
@@ -960,6 +976,11 @@
           content_type: Number($('#copy-opt-type').value),
           order: $('#copy-opt-order').value,
           delay: Number($('#copy-opt-delay').value) || 1.5,
+          long_mode: longMode,
+          long_read_delay: readDelay,
+          long_read_pages: readPages,
+          long_read_rest: rest,
+          long_write_delay: writeDelay,
           prescan_target: $('#copy-opt-prescan').checked,
           skip_invalid: $('#copy-opt-skipinvalid').checked,
         },
@@ -1100,6 +1121,7 @@
   let sortLoadVersion = 0;
   let sortLoadPending = 0;
   let sortReadQueue = Promise.resolve();
+  const LONG_FOLDER_THRESHOLD = 500;
   function folderReadSettings() {
     try { return JSON.parse(PREFS.ui.folderRead || '{}') || {}; } catch (_) { return {}; }
   }
@@ -1107,22 +1129,26 @@
     const settings = folderReadSettings();
     const values = await openModal({
       title: '收藏夹读取设置',
-      desc: '访问 B 站时生效。每段读完会停下，点击继续才会再请求。',
+      desc: '普通读取每段读完等待你点击继续。长读取按段自动继续，可以随时暂停段间等待。',
       body: `<label class="field">请求间隔（秒，1–10）<input class="inp" id="folder-read-interval" type="number" min="1" max="10" step="0.5" value="${Number(settings.interval) || 1.5}"></label>
-        <label class="field">每段新读取的页数（1–10）<input class="inp" id="folder-read-pages" type="number" min="1" max="10" step="1" value="${Number(settings.pages) || 5}"></label>`,
+        <label class="field">每段新读取的页数（1–10）<input class="inp" id="folder-read-pages" type="number" min="1" max="10" step="1" value="${Number(settings.pages) || 5}"></label>
+        <label class="field">长读取间隔（秒）<input class="inp" id="folder-read-long-interval" type="number" min="1.5" max="10" step="0.5" value="${Number(settings.longInterval) || 2}"></label>
+        <label class="field">长读取段间等待（秒）<input class="inp" id="folder-read-rest" type="number" min="10" max="120" step="1" value="${Number(settings.rest) || 20}"></label>`,
       okText: '保存',
       collect: () => {
         const interval = $('#folder-read-interval'), pages = $('#folder-read-pages');
-        if (!interval.value || !pages.value || !interval.checkValidity() || !pages.checkValidity()) {
+        const longInterval = $('#folder-read-long-interval'), rest = $('#folder-read-rest');
+        if ([interval, pages, longInterval, rest].some(input => !input.value || !input.checkValidity())) {
           toast('请在允许范围内填写读取设置', 'warn'); return false;
         }
-        return {interval: interval.valueAsNumber, pages: pages.valueAsNumber};
+        return {interval: interval.valueAsNumber, pages: pages.valueAsNumber,
+          longInterval: longInterval.valueAsNumber, rest: rest.valueAsNumber};
       },
     });
     if (values) await savePrefs({ui: {folderRead: JSON.stringify(values)}});
   });
 
-  function showPartialRead(mediaId, data, cached) {
+  function showPartialRead(mediaId, data, cached, longMode, isCurrent) {
     clearLoadingHint();
     const el = document.createElement('div');
     el.id = 'sort-loading-hint';
@@ -1133,15 +1159,39 @@
       <button class="lh-btn" data-read-settings>读取设置</button>
       ${cached ? '<button class="lh-btn" data-read-cache>使用完整缓存</button>' : ''}`;
     $('#sort-list').before(el);
-    el.querySelector('[data-read-next]').onclick = () => loadSortFolder(mediaId, true, !!data.changed, true);
+    const next = el.querySelector('[data-read-next]');
+    const continueRead = () => loadSortFolder(mediaId, true, !!data.changed, true, longMode);
+    next.onclick = continueRead;
+    if (longMode && !data.message && !data.changed) {
+      const status = el.querySelector('[role="status"]');
+      const base = status.textContent;
+      const deadline = Date.now() + (Number(folderReadSettings().rest) || 20) * 1000;
+      next.textContent = '暂停自动继续';
+      const pause = () => {
+        clearInterval(timer);
+        status.textContent = base;
+        next.textContent = '继续读取';
+        next.onclick = continueRead;
+      };
+      const tick = () => {
+        if (!isCurrent() || !el.isConnected || !sortPageActive() || $('#modal-mask').classList.contains('show')) { pause(); return; }
+        const left = Math.ceil((deadline - Date.now()) / 1000);
+        if (left <= 0) { pause(); continueRead(); }
+        else status.textContent = `${base} · ${left} 秒后继续`;
+      };
+      const timer = setInterval(tick, 250);
+      next.onclick = pause;
+      el.querySelector('[data-read-settings]').addEventListener('click', pause);
+      tick();
+    }
     el.querySelector('[data-read-settings]').onclick = () => $('#folder-read-settings').click();
     if (cached) el.querySelector('[data-read-cache]').onclick = () => loadSortFolder(mediaId);
   }
 
-  function readSortFolderRemote(mediaId, isCurrent, restart) {
+  function readSortFolderRemote(mediaId, isCurrent, restart, longMode) {
     const settings = folderReadSettings();
     const query = new URLSearchParams({media_id: mediaId, segment: '1',
-      pages: settings.pages ?? 5, interval: settings.interval ?? 1.5});
+      pages: settings.pages ?? 5, interval: longMode ? settings.longInterval ?? 2 : settings.interval ?? 1.5});
     if (restart) query.set('restart', '1');
     // 快速连点时只保留最后一个等待中的读取；不并发排队拉取已经离开的收藏夹。
     const request = sortReadQueue.catch(() => {}).then(() => isCurrent()
@@ -1149,7 +1199,7 @@
     sortReadQueue = request.catch(() => {});
     return request;
   }
-  async function loadSortFolder(mediaId, force = false, restart = false, keepPreview = false) {
+  async function loadSortFolder(mediaId, force = false, restart = false, keepPreview = false, longMode = null) {
     if (sortModeSaving) { toast('正在保存整理，请稍等', 'info'); return; }
     if (force && sortLoadPending && Number(S.sort.folder?.media_id) === Number(mediaId)) {
       toast('这个收藏夹正在读取，请稍等；已有缓存时可以先使用缓存', 'info'); return;
@@ -1162,13 +1212,37 @@
       && (draftTimer || currentDraftSignature() !== draftSavedSignature)) {
       if (!await saveDraftNow() || !isCurrent()) return;
     }
+    let meta = S.folders.find(f => Number(f.media_id) === Number(mediaId));
+    let cached = null;
+    try { cached = await api(`/api/folder/cache?media_id=${mediaId}`); } catch (_) {}
+    if (!isCurrent()) return;
+    const cacheUsable = cached?.hit && Array.isArray(cached.items);
+    const fresh = !force && cacheUsable;
+    if (!fresh && longMode === null) {
+      if (meta?.count == null) {
+        try { meta = (await api(`/api/folder/items?media_id=${mediaId}&metadata=1`)).folder; }
+        catch (err) { if (isCurrent()) toast(err.message, 'warn'); return; }
+        if (!isCurrent()) return;
+      }
+      if (Number(meta?.count) >= LONG_FOLDER_THRESHOLD) {
+        const choice = await openModal({
+          title: '这个收藏夹比较大',
+          desc: `共有 ${Number(meta.count)} 条。建议每段读完后等待一会儿再自动继续，期间可以暂停。`,
+          buttons: [
+            {text:'普通读取', kind:'plain', onClick: () => closeModal('normal')},
+            {text:'开启长读取', kind:'solid', onClick: () => closeModal('long')},
+          ],
+        });
+        if (!choice || !isCurrent()) return;
+        longMode = choice === 'long';
+      }
+    }
     $('.page[data-page="sort"]').classList.remove('later-active');
     $('#watchlater-workspace').classList.add('hidden');
     $('#watchlater-open').classList.remove('on');
     ++laterReadSeq;
     if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
     sortLoadPending = version;
-    const meta = S.folders.find(f => Number(f.media_id) === Number(mediaId));
     $('#sort-picker').classList.add('hidden');
     $('#sort-workspace').classList.remove('hidden');
     $('#sort-folder-title').textContent = meta?.title || `收藏夹 ${mediaId}`;
@@ -1185,11 +1259,6 @@
     if (!keepPreview) $('#sort-list').innerHTML = `<div class="empty"><img class="em-img em-img-lg" src="${READING_IMAGE}" alt="">
       <p>正在读取收藏夹…</p><p class="plain">首次读取或刷新需要等待 B 站返回，已缓存的收藏夹会优先打开。</p></div>`;
     else showLoadingHint(S.sort.items.length, true);
-    let cached = null;
-    try { cached = await api(`/api/folder/cache?media_id=${mediaId}`); } catch (_) {}
-    if (!isCurrent()) return;
-    const cacheUsable = cached?.hit && Array.isArray(cached.items);
-    const fresh = !force && cacheUsable;
     if (cacheUsable && !fresh) {
       S.sort.items = cached.items; S.sort.original = cached.items.map(it => it.key);
       S.sort.order = S.sort.original.slice(); S.sort.extra = []; S.sort.deleted = new Set();
@@ -1197,7 +1266,7 @@
     }
     try {
       const data = fresh ? {folder: {...cached.folder, ...meta}, items: cached.items}
-        : await readSortFolderRemote(mediaId, isCurrent, restart);
+        : await readSortFolderRemote(mediaId, isCurrent, restart, longMode);
       if (!isCurrent() || !data) return;
       clearLoadingHint();
       if (data.partial) {
@@ -1207,7 +1276,7 @@
         S.sort.extra = []; S.sort.deleted = new Set(); S.sort.page = 1;
         S.sort.loadedCount = data.items.length;
         renderSortList(); updateSortStats();
-        showPartialRead(mediaId, data, cacheUsable);
+        showPartialRead(mediaId, data, cacheUsable, longMode, isCurrent);
         return;
       }
       S.sort.folder = {...data.folder, media_id: Number(mediaId)};
@@ -1924,6 +1993,7 @@ av12345"></textarea>
     copyType: focusStep('copy', '#copy-opt-type', '选择搬运范围', '这里决定搬运视频、音频、合集或全部内容。'),
     copyOrder: focusStep('copy', '#copy-opt-order', '选择抓取顺序', '这里决定按收藏时间、投稿时间或播放量读取源内容。'),
     copyDelay: focusStep('copy', '#copy-opt-delay', '设置请求间隔', '这里设置每条操作之间的等待秒数。初次使用建议保留默认间隔。'),
+    copyLong: focusStep('copy', '#copy-long-mode-label', '长收藏夹搬运', '预计搬运 500 条以上时，可在开始前开启。可调整每页读取间隔、每段页数、段间等待和每条收藏间隔。'),
     copyPrescan: focusStep('copy', '#copy-opt-prescan-label', '预扫描目标收藏夹', '保留此项可预先识别目标中已有的条目，减少重复添加。'),
     copyInvalid: focusStep('copy', '#copy-opt-skipinvalid-label', '跳过失效稿件', '保留此项可跳过已经失效的内容，减少无效请求。'),
     copyStart: focusStep('copy', '#copy-start', '确认开始搬运', '核对源与目标后点「开始搬运」。确认后会逐步写入 B 站，不需要另行提交。'),
@@ -1962,7 +2032,7 @@ av12345"></textarea>
     data: { title: '本机数据', steps: focusSteps('dataPath') },
     source: { title: '源收藏夹', steps: focusSteps('sourceInput', 'sourceRead', 'upInput', 'upRead') },
     target: { title: '目标收藏夹', steps: focusSteps('target', 'targetNew') },
-    options: { title: '搬运选项', steps: focusSteps('copyType', 'copyOrder', 'copyDelay', 'copyPrescan', 'copyInvalid', 'copyStart') },
+    options: { title: '搬运选项', steps: focusSteps('copyType', 'copyOrder', 'copyLong', 'copyPrescan', 'copyInvalid', 'copyStart') },
     qr: { title: '扫码登录', steps: focusSteps('qr', 'qrRefresh') },
     cookie: { title: 'Cookie 登录', steps: focusSteps('cookieInput', 'cookieSubmit') },
   };
