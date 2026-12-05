@@ -1000,6 +1000,7 @@
       toast('当前收藏夹草稿保存失败，请稍后再试', 'err'); return;
     }
     ++sortLoadVersion;
+    setLongReadTask(null);
     closeDetail(); toggleBoxPanel(false); go('sort');
     $('.page[data-page="sort"]').classList.add('later-active');
     $('#watchlater-workspace').classList.remove('hidden');
@@ -1121,7 +1122,35 @@
   let sortLoadVersion = 0;
   let sortLoadPending = 0;
   let sortReadQueue = Promise.resolve();
+  let longReadTask = null;
   const LONG_FOLDER_THRESHOLD = 500;
+
+  function setLongReadTask(task) {
+    longReadTask = task;
+    const top = $('#top-long-read');
+    const detail = $('#task-long-read');
+    const active = task && ['reading', 'waiting', 'paused'].includes(task.state);
+    top.classList.toggle('hidden', !active);
+    detail.classList.toggle('hidden', !task);
+    renderServerTaskVisibility(lastTaskData);
+    if (!task) return;
+
+    const count = task.total ? `${task.done}/${task.total}` : String(task.done);
+    const labels = {reading: '读取中', waiting: '等待继续', paused: '已暂停', done: '读取完成', failed: '读取已停止'};
+    top.textContent = `${labels[task.state]} ${count}`;
+    $('#task-long-read-title').textContent = `长读取 · ${task.title}`;
+    $('#task-long-read-status').textContent = `已读取 ${count} 条 · ${task.message || labels[task.state]}`;
+    const bar = $('#task-long-read-bar');
+    const percent = task.state === 'done' ? 100 : task.total ? Math.min(100, Math.floor(task.done / task.total * 100)) : 0;
+    bar.firstElementChild.style.width = `${percent}%`;
+    bar.setAttribute('aria-valuenow', percent);
+  }
+
+  function renderServerTaskVisibility(data) {
+    const onlyLongRead = !!longReadTask && (!data?.kind || data.state === 'idle');
+    $('#task-server-job').classList.toggle('hidden', onlyLongRead);
+    $('#task-state-tag').classList.toggle('hidden', onlyLongRead);
+  }
   function folderReadSettings() {
     try { return JSON.parse(PREFS.ui.folderRead || '{}') || {}; } catch (_) { return {}; }
   }
@@ -1172,12 +1201,17 @@
         status.textContent = base;
         next.textContent = '继续读取';
         next.onclick = continueRead;
+        if (isCurrent()) setLongReadTask({...longReadTask, state: 'paused', message: ''});
       };
       const tick = () => {
         if (!isCurrent() || !el.isConnected || !sortPageActive() || $('#modal-mask').classList.contains('show')) { pause(); return; }
         const left = Math.ceil((deadline - Date.now()) / 1000);
         if (left <= 0) { pause(); continueRead(); }
-        else status.textContent = `${base} · ${left} 秒后继续`;
+        else {
+          const message = `${left} 秒后继续`;
+          status.textContent = `${base} · ${message}`;
+          if (longReadTask?.message !== message) setLongReadTask({...longReadTask, state: 'waiting', message});
+        }
       };
       const timer = setInterval(tick, 250);
       next.onclick = pause;
@@ -1205,6 +1239,7 @@
       toast('这个收藏夹正在读取，请稍等；已有缓存时可以先使用缓存', 'info'); return;
     }
     const version = ++sortLoadVersion;
+    if (!keepPreview || !longMode) setLongReadTask(null);
     if (!await requireLogin()) return;
     const isCurrent = () => version === sortLoadVersion;
     if (!isCurrent()) return;
@@ -1265,6 +1300,11 @@
       renderSortList(); showCacheHint(cached.age || 0);
     }
     try {
+      if (longMode && !fresh) setLongReadTask({
+        title: meta?.title || S.sort.folder.title, state: 'reading',
+        done: keepPreview ? (longReadTask?.done ?? 0) : 0,
+        total: Number(meta?.count) || longReadTask?.total || 0,
+      });
       const data = fresh ? {folder: {...cached.folder, ...meta}, items: cached.items}
         : await readSortFolderRemote(mediaId, isCurrent, restart, longMode);
       if (!isCurrent() || !data) return;
@@ -1275,6 +1315,9 @@
         S.sort.order = S.sort.original.slice();
         S.sort.extra = []; S.sort.deleted = new Set(); S.sort.page = 1;
         S.sort.loadedCount = data.items.length;
+        if (longMode) setLongReadTask({...longReadTask, done: data.items.length,
+          total: Number(data.folder?.count) || longReadTask.total,
+          state: data.message || data.changed ? 'failed' : 'waiting', message: data.message});
         renderSortList(); updateSortStats();
         showPartialRead(mediaId, data, cacheUsable, longMode, isCurrent);
         return;
@@ -1292,6 +1335,8 @@
       if (!isCurrent()) return;
       S.sort.loading = false;
       S.sort.loadedCount = S.sort.items.length;
+      if (longMode && !fresh) setLongReadTask({...longReadTask, state: 'done',
+        done: S.sort.loadedCount, total: Number(data.folder?.count) || S.sort.loadedCount});
       // 刚恢复的就是磁盘上那份状态，不再重复序列化并写回整份历史。
       draftSignature = currentDraftSignature();
       draftSavedSignature = draftSignature;
@@ -1302,6 +1347,7 @@
       refreshRollback();
     } catch (err) {
       if (!isCurrent()) return;
+      if (longMode && longReadTask) setLongReadTask({...longReadTask, state: 'failed', message: err.message});
       if (err.draftBackupFailed) {
         S.sort.loading = true;
         clearLoadingHint();
@@ -4371,6 +4417,7 @@ av12345"></textarea>
     const [text, cls] = STATE_TEXT[data.state] || ['未知', ''];
     $('#task-state-tag').textContent = text;
     $('#task-state-tag').className = 'tag ' + cls;
+    renderServerTaskVisibility(data);
     $('#nav-task-badge').textContent = text;
     $('#nav-task-badge').className = 'dotred' + (data.busy ? '' : ' idle');
     $('#task-title').textContent = data.label || '没有任务在跑';

@@ -92,6 +92,7 @@
       <div class="topbtn" id="top-task">
         <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><use href="#i-box"/></svg>
         <b>任务</b>
+        <span id="top-long-read" class="top-long-read hidden"></span>
         <span class="dotred idle" id="nav-task-badge">待命</span>
       </div>
     <div class="topbtn" id="top-browser" title="用系统默认浏览器打开当前界面（功能一样，外面是浏览器窗口）">
@@ -136,6 +137,12 @@
       <button class="tp-close" id="taskpop-close">&times;</button>
     </div>
     <div class="tp-body">
+      <section id="task-long-read" class="task-long-read hidden" aria-label="收藏夹长读取">
+        <div class="task-head"><b id="task-long-read-title"></b></div>
+        <div class="bar" id="task-long-read-bar" role="progressbar" aria-label="长读取进度"><i></i></div>
+        <p class="plain" id="task-long-read-status" role="status"></p>
+      </section>
+      <div id="task-server-job">
       <div class="task-head">
         <b id="task-title">没有任务在跑</b>
         <span style="flex:1"></span>
@@ -156,6 +163,7 @@
         <label class="chk"><input type="checkbox" id="task-autoscroll" checked>自动滚到底</label>
       </div>
       <div class="logbox tp-logbox" id="task-log"></div>
+      </div>
     </div>
   </div>
 
