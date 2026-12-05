@@ -9226,25 +9226,47 @@ av12345"></textarea>
 
   $('#acct-login').addEventListener('click', () => go('login'));
 
-  let updateInfo = null, updateChecking = false;
+  let updateInfo = null, updateChecking = false, manualUpdateRequested = false;
+  const updateNoticesEnabled = () => PREFS.ui.updateNotices !== 'off';
+  function refreshUpdateNotices() {
+    const enabled = updateNoticesEnabled();
+    $('#update-notices').checked = enabled;
+    $('#update-badge').classList.toggle('hidden', !enabled || !updateInfo?.available);
+    if (!enabled) {
+      $('[data-toast="update-available"]')?.remove();
+      $('#update-status').textContent = '自动提醒已关闭，可手动检查更新';
+    }
+  }
   async function checkUpdates(manual = false) {
+    if (!manual && !updateNoticesEnabled()) return;
+    if (manual) manualUpdateRequested = true;
     if (updateChecking) return;
     updateChecking = true;
     $('#update-status').textContent = '正在检查…';
     try {
-      const info = await api('/api/update/check'); updateInfo = info;
+      const info = await api('/api/update/check');
+      if (!manualUpdateRequested && !updateNoticesEnabled()) return;
+      updateInfo = info;
       if (typeof info.current === 'string') $('#about-version').textContent = `BiliFav Studio v${info.current.replace(/\.0$/, '')}`;
       $('#update-status').textContent = info.available ? `发现新版本 ${info.version}${info.can_install ? '' : '（暂不支持自动更新）'}` : '已经是最新版';
       $('#update-install').classList.toggle('hidden', !(info.available && info.can_install));
-      $('#update-badge').classList.toggle('hidden', !info.available);
-      if (info.available) toast(`发现新版本 ${info.version}，可在菜单「关于」中查看`, 'info', 9000);
-      else if (manual) toast('已经是最新版', 'ok');
+      $('#update-badge').classList.toggle('hidden', !updateNoticesEnabled() || !info.available);
+      if (info.available && updateNoticesEnabled()) {
+        toast(`发现新版本 ${info.version}，可在菜单「关于」中查看`, 'info', 9000, 'update-available');
+      } else if (!info.available && manualUpdateRequested) toast('已经是最新版', 'ok');
     } catch (err) {
+      if (!manualUpdateRequested && !updateNoticesEnabled()) return;
       $('#update-status').textContent = '暂时无法检查更新';
-      if (manual) toast(err.message, 'warn', 6000);
-    } finally { updateChecking = false; }
+      if (manualUpdateRequested) toast(err.message, 'warn', 6000);
+    } finally { updateChecking = false; manualUpdateRequested = false; }
   }
   $('#update-check').addEventListener('click', () => checkUpdates(true));
+  $('#update-notices').addEventListener('change', (event) => {
+    queueUiSave('updateNotices', event.target.checked ? 'on' : 'off');
+    refreshUpdateNotices();
+    void flushUiSave();
+    if (updateNoticesEnabled()) void checkUpdates();
+  });
   $('#about-github').addEventListener('click', async () => { try { await api('/api/open-project', {}); } catch (err) { toast(err.message, 'err'); } });
   async function installRelease(info) {
     if (!info || info.current || !info.can_install) return;
@@ -9275,6 +9297,8 @@ av12345"></textarea>
 
   async function boot() {
     await loadPrefs();          // 收藏夹顺序、自定义快捷键、白天/夜晚…
+    refreshUpdateNotices();
+    setTimeout(() => checkUpdates(), 2500);
     // Backend preferences may have replaced an empty/stale browser cache.
     if (window.BiliTheme) window.BiliTheme.reload();
     applySkin(localStorage.getItem('bilifav.skin') === 'dark', false);
@@ -9323,6 +9347,5 @@ av12345"></textarea>
   bindTutorial();
 
   boot();
-  setTimeout(() => checkUpdates(false), 2500);
 })();
 
