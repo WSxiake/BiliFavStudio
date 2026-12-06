@@ -65,8 +65,32 @@ class FolderSegmentsTest(unittest.TestCase):
         self.assertEqual(len(self.segment()["items"]), 2)
         self.assertEqual([call.kwargs["pn"] for call in self.read.call_args_list], [1, 1])
 
-    def test_large_folder_keeps_all_13221_returned_entries(self):
-        reported, returned = 13_568, 13_221
+    def test_visible_list_requires_matching_first_and_last_pages(self):
+        first, last = page([1, 2], True), page([3], False)
+        self.read.side_effect = [first, last, first, page([9], False), first, last]
+        self.assertTrue(self.segment("2")["can_use_visible"])
+        query = {"media_id": "42", "segment": "1", "use_visible": "1"}
+        self.assertTrue(server.api_folder_items({}, query)["partial"])
+        verified = server.api_folder_items({}, query)
+        self.assertTrue(verified["folder"]["count_mismatch"])
+        self.assertEqual([row["avid"] for row in verified["items"]], [1, 2, 3])
+        self.assertIsNone(server.read_folder_cache(42))
+
+    def test_strict_online_read_rejects_empty_page_after_existing_items(self):
+        client = server.CTX.client
+        self.read.side_effect = [page([1, 2], True), page([], False)]
+        with self.assertRaisesRegex(server.BiliError, "分页不完整"):
+            client.fav_resource_all(42, strict=True)
+
+    def test_empty_terminal_page_after_entries_cannot_enable_editing(self):
+        self.read.side_effect = [page([1, 2], True), page([], False)]
+        result = self.segment("2")
+        self.assertTrue(result["partial"])
+        self.assertFalse(result.get("can_use_visible"))
+        self.assertIn("空页", result["message"])
+
+    def test_large_folder_keeps_all_13232_returned_entries(self):
+        reported, returned = 13_572, 13_232
 
         def short_response(media_id, *, pn, ps, retries):
             start = (pn - 1) * ps
@@ -86,4 +110,5 @@ class FolderSegmentsTest(unittest.TestCase):
         self.assertEqual(previous, returned)
         self.assertTrue(result["partial"])
         self.assertTrue(result["changed"])
+        self.assertTrue(result["can_use_visible"])
         self.assertIsNone(server.read_folder_cache(42))

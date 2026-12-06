@@ -509,7 +509,7 @@ class FakeLiveClient:
         return out
 
     def fav_resource_all(self, media_id, order="mtime", content_type=0,
-                         on_page=None, max_pages=2000):
+                         on_page=None, max_pages=2000, *, strict=False):
         if on_page:
             on_page(1, len(self.folder_items))
         return [dict(it) for it in self.folder_items]

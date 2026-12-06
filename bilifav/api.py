@@ -624,6 +624,8 @@ class BiliClient:
         content_type: int = 0,
         on_page: Optional[Callable[[int, int], None]] = None,
         max_pages: int = 2000,
+        *,
+        strict: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         把收藏夹内容完整拉下来（自动翻页）。
@@ -638,8 +640,17 @@ class BiliClient:
         # 页数直接砍一半：945 条的收藏夹从 48 页变成 25 页。
         while page <= max_pages:
             data = self.fav_resource_list(
-                media_id, pn=page, ps=self.PAGE_SIZE, order=order, content_type=content_type
+                media_id, pn=page, ps=self.PAGE_SIZE, order=order, content_type=content_type,
+                **({"retries": 0} if strict else {}),
             )
+            if strict:
+                more = data.get("has_more")
+                rows = data.get("medias")
+                if (not isinstance(more, bool) or (rows is None and more)
+                        or (rows is not None and (not isinstance(rows, list)
+                            or any(not isinstance(row, dict) or not row.get("id") for row in rows)))
+                        or (not rows and (more or page > 1))):
+                    raise BiliError(-1, "收藏夹分页不完整，已停止提交")
             medias = data.get("medias") or []
             for raw in medias:
                 if isinstance(raw, dict):
@@ -649,6 +660,8 @@ class BiliClient:
             if not medias or not data.get("has_more"):
                 break
             page += 1
+        if strict and page > max_pages:
+            raise BiliError(-1, "收藏夹分页超过读取上限，已停止提交")
         return out
 
     def fav_resource_sort(self, media_id: int, sort: str) -> Any:

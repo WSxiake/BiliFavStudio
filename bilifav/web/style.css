@@ -1504,6 +1504,7 @@ body {
   padding: 12px 14px 14px 3px;
 }
 #sort-workspace { height: 100%; }
+#pager-now { width: 4.5em; text-align: center; color: inherit; font: inherit; background: var(--white); border: 1px solid var(--line); }
 .grid.virtual-grid { display: block; }
 .virtual-space { width: 1px; pointer-events: none; visibility: hidden; }
 .grid.virtual-grid > .card { position: absolute; height: var(--virtual-card-h); }

@@ -1185,12 +1185,19 @@
     const total = Number(data.folder?.count);
     el.innerHTML = `<span role="status">已读取 ${data.items.length}${total ? ` / ${total}` : ''} 条 · 仅预览${data.message ? ' · ' + esc(data.message) : ''}</span>
       <button class="lh-btn" data-read-next>${data.changed ? '从头读取' : '继续读取'}</button>
+      ${data.can_use_visible ? '<button class="lh-btn" data-use-visible>按已读清单整理</button>' : ''}
       <button class="lh-btn" data-read-settings>读取设置</button>
       ${cached ? '<button class="lh-btn" data-read-cache>使用完整缓存</button>' : ''}`;
     $('#sort-list').before(el);
     const next = el.querySelector('[data-read-next]');
     const continueRead = () => loadSortFolder(mediaId, true, !!data.changed, true, longMode);
     next.onclick = continueRead;
+    if (data.can_use_visible) el.querySelector('[data-use-visible]').onclick = async () => {
+      const ok = await confirmBox('按已读清单整理？',
+        'B 站显示的总数与分页结果不同。软件会核对首尾页，整理范围是已读视频。提交前还会重新核对线上条目和顺序。',
+        '核对并继续');
+      if (ok && isCurrent()) loadSortFolder(mediaId, true, false, true, longMode, true);
+    };
     if (longMode && !data.message && !data.changed) {
       const status = el.querySelector('[role="status"]');
       const base = status.textContent;
@@ -1222,18 +1229,19 @@
     if (cached) el.querySelector('[data-read-cache]').onclick = () => loadSortFolder(mediaId);
   }
 
-  function readSortFolderRemote(mediaId, isCurrent, restart, longMode) {
+  function readSortFolderRemote(mediaId, isCurrent, restart, longMode, useVisible) {
     const settings = folderReadSettings();
     const query = new URLSearchParams({media_id: mediaId, segment: '1',
       pages: settings.pages ?? 5, interval: longMode ? settings.longInterval ?? 2 : settings.interval ?? 1.5});
     if (restart) query.set('restart', '1');
+    if (useVisible) query.set('use_visible', '1');
     // 快速连点时只保留最后一个等待中的读取；不并发排队拉取已经离开的收藏夹。
     const request = sortReadQueue.catch(() => {}).then(() => isCurrent()
       ? api(`/api/folder/items?${query}`) : null);
     sortReadQueue = request.catch(() => {});
     return request;
   }
-  async function loadSortFolder(mediaId, force = false, restart = false, keepPreview = false, longMode = null) {
+  async function loadSortFolder(mediaId, force = false, restart = false, keepPreview = false, longMode = null, useVisible = false) {
     if (sortModeSaving) { toast('正在保存整理，请稍等', 'info'); return; }
     if (force && sortLoadPending && Number(S.sort.folder?.media_id) === Number(mediaId)) {
       toast('这个收藏夹正在读取，请稍等；已有缓存时可以先使用缓存', 'info'); return;
@@ -1306,7 +1314,7 @@
         total: Number(meta?.count) || longReadTask?.total || 0,
       });
       const data = fresh ? {folder: {...cached.folder, ...meta}, items: cached.items}
-        : await readSortFolderRemote(mediaId, isCurrent, restart, longMode);
+        : await readSortFolderRemote(mediaId, isCurrent, restart, longMode, useVisible);
       if (!isCurrent() || !data) return;
       clearLoadingHint();
       if (data.partial) {
@@ -1342,6 +1350,13 @@
       draftSavedSignature = draftSignature;
       renderSortChips(); renderSortList(); updateSortStats(); renderFavList();
       if (fresh) showCacheHint(cached.age || 0, false);
+      if (S.sort.folder.count_mismatch) {
+        const notice = document.createElement('p');
+        notice.id = 'sort-loading-hint';
+        notice.className = 'loading-hint';
+        notice.textContent = `按已读 ${data.items.length} 条整理。B 站显示 ${S.sort.folder.count} 条，提交前会重新核对。`;
+        $('#sort-list').before(notice);
+      }
       lsSave('bilifav.lastFolder', String(mediaId), '上次打开的收藏夹');
       if (!S.sort.order.length) $('#sort-list').innerHTML = '<div class="empty"><span class="em">🫧</span><p>这个收藏夹还是空的，先点「开始整理」，再添加视频吧</p></div>';
       refreshRollback();
@@ -5562,7 +5577,7 @@ av12345"></textarea>
         const { pages } = pageSlice();
         const now = $('#pager-now');
         const tot = $('#pager-total');
-        if (now) now.textContent = String(S.sort.page);
+        if (now) { now.value = String(S.sort.page); now.max = String(pages); }
         if (tot) tot.textContent = String(pages);
         const prev = $('#pager-prev');
         const next = $('#pager-next');
@@ -5606,6 +5621,7 @@ av12345"></textarea>
   function setPage(p) {
     const { pages } = pageSlice();
     S.sort.page = Math.max(1, Math.min(pages, Number(p) || 1));
+    sortGrid.scrollTop = 0;
     updatePageUI();
     renderSortList();
     renderBoxPanel();
@@ -6261,6 +6277,13 @@ av12345"></textarea>
   });
   // 底栏那组横向翻页
   $('#pager-prev').addEventListener('click', () => setPage(S.sort.page - 1));
+  $('#pager-now').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); event.target.blur(); }
+  });
+  $('#pager-now').addEventListener('change', (event) => {
+    const page = event.target.valueAsNumber;
+    setPage(Number.isFinite(page) ? Math.trunc(page) : S.sort.page);
+  });
   $('#pager-next').addEventListener('click', () => setPage(S.sort.page + 1));
   $('#boxpanel-close').addEventListener('click', () => toggleBoxPanel(false));
   $('#boxpanel-prev').addEventListener('click', () => setPage(S.sort.page - 1));

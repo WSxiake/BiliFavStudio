@@ -1015,8 +1015,10 @@ def read_folder_segment(media_id: int, query: Dict[str, Any]) -> Dict[str, Any]:
             checkpoint.unlink(missing_ok=True)
             saved_page = 1
             mismatch = ""
-        if mismatch:
-            return snapshot(changed=True, message=mismatch)
+        can_use_visible = bool(mismatch and items and anchors and len(items) < folder.get("count", 0))
+        use_visible = can_use_visible and query.get("use_visible") == "1"
+        if mismatch and not use_visible:
+            return snapshot(changed=True, can_use_visible=can_use_visible, message=mismatch)
 
         def read_page(page):
             if CTX.client.s.cookies.get("SESSDATA") != session:
@@ -1039,17 +1041,21 @@ def read_folder_segment(media_id: int, query: Dict[str, Any]) -> Dict[str, Any]:
             with CTX.client.faster(interval, jitter=0):
                 for anchor in anchors:
                     info, rows, more = read_page(anchor["page"])
-                    if (info["count"] != folder["count"] or not more
+                    expected_more = not (use_visible and anchor["page"] == next_page - 1)
+                    if (info["count"] != folder["count"] or more != expected_more
                             or [row["key"] for row in rows] != anchor["keys"]):
                         return snapshot(changed=True, message="线上列表已变化，请从头读取。")
+                if use_visible:
+                    return {"ok": True, "folder": {**folder, "count_mismatch": True},
+                            "items": items, "pages": next_page - 1}
                 for _ in range(pages):
                     info, rows, more = read_page(next_page)
                     keys = [row["key"] for row in rows]
                     if ((folder and info["count"] != folder["count"]) or seen.intersection(keys)
                             or len(set(keys)) != len(keys)):
                         return snapshot(changed=True, message="线上列表已变化，请从头读取。")
-                    if more and not rows:
-                        return snapshot(message="B 站返回空页但列表尚未结束，已暂停读取。")
+                    if not rows and (more or items):
+                        return snapshot(message="B 站返回空页，无法确认列表完整，已暂停读取。")
                     folder = info
                     items.extend(rows)
                     seen.update(keys)
@@ -1060,7 +1066,8 @@ def read_folder_segment(media_id: int, query: Dict[str, Any]) -> Dict[str, Any]:
                         if len(items) != info["count"]:
                             mismatch = (f"B 站已返回最后一页，共读取 {len(items)} 条，"
                                         f"收藏夹显示 {info['count']} 条。已保留全部已读视频，仅供预览。")
-                            return snapshot(changed=True, message=mismatch)
+                            return snapshot(changed=True, can_use_visible=bool(items and len(items) < info["count"]),
+                                            message=mismatch)
                         write_folder_cache(media_id, folder, items)
                         checkpoint.unlink(missing_ok=True)
                         return {"ok": True, "folder": folder, "items": items, "pages": next_page - 1}
@@ -2268,8 +2275,9 @@ def api_sort_apply(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any
         hub.log(f"开始处理「{folder['title']}」：" + ("、".join(parts) or "没有改动"))
         hub.update_extra(folder=folder)
         hub.log("先核对线上顺序，确认后才执行写入…")
-        with CTX.client.faster(0.25, jitter=0.05):
-            raw = CTX.client.fav_resource_all(media_id)
+        count_differs = folder["count"] != len(original)
+        with CTX.client.faster(1.5 if count_differs else 0.25, jitter=0.05):
+            raw = CTX.client.fav_resource_all(media_id, strict=True)
         live_items = normalize_items(raw)
         live_keys = [it["key"] for it in live_items]
         if len(live_keys) != len(set(live_keys)) or live_keys != original:
