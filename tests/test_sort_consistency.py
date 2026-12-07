@@ -6,6 +6,7 @@ from unittest.mock import patch
 import requests
 from bilifav import server
 from bilifav.api import BiliClient, BiliError
+from bilifav.sorter import build_move_ops
 from selftest import FakeLiveClient, simulate_server
 
 
@@ -64,6 +65,32 @@ class Checks(unittest.TestCase):
         client = Client(list(range(1,52)), 'timeout'); original = [f'{i}:2' for i in range(1,52)]
         _, result = self.run_sort(client, original, list(reversed(original)), batch_size=20)
         self.assertFalse(result['ok']); self.assertEqual(client.calls, 1)
+
+    def test_new_items_at_front_do_not_move_unaffected_items(self):
+        existing = [f'{i}:2' for i in range(1, 119)]
+        added = ['119:2', '120:2', '121:2']
+        target = existing[:48] + added[:1] + existing[48:84] + added[1:2] + existing[84:] + added[2:]
+        online = added + existing
+        ops = build_move_ops(online, target)
+        self.assertEqual([key for _, key in ops], added)
+        self.assertEqual(simulate_server(online, ops), target)
+
+    def test_intermediate_mismatch_prevents_later_batches(self):
+        original = [f'{i}:2' for i in range(1, 52)]
+        client = Client(range(1, 52), 'ignored')
+        _, result = self.run_sort(client, original, list(reversed(original)), batch_size=200)
+        self.assertEqual(result['reason'], 'unverified')
+        self.assertEqual(result['ops'], 20)
+        self.assertEqual(client.calls, 1)
+
+    def test_verified_batches_reach_exact_target(self):
+        original = [f'{i}:2' for i in range(1, 52)]
+        target = original[::-1]
+        client = Client(range(1, 52))
+        _, result = self.run_sort(client, original, target, batch_size=200)
+        self.assertTrue(result['ok'])
+        self.assertEqual(client.calls, 3)
+        self.assertEqual([f"{item['id']}:2" for item in client.folder_items], target)
     def test_delayed_readback_is_checked_again_without_writing_again(self):
         client = Client([1,2,3]); original = ['1:2','2:2','3:2']; target = ['2:2','1:2','3:2']
         fetch = client.fav_resource_all

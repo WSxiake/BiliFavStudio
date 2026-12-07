@@ -62,6 +62,7 @@ from .pinyin import stats as pinyin_stats
 from .session import clear_session, load_session, save_session
 from .system_theme import system_theme
 from .sorter import (
+    SORT_BATCH_SIZE,
     SORT_STRATEGIES,
     SortApplier,
     build_move_ops,
@@ -2260,7 +2261,7 @@ def api_sort_apply(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any
         return {"ok": False, "error": "只能改自己账号下的收藏夹"}
 
     folder = _folder_brief(info)
-    batch_size = max(20, min(500, int(body.get("batch_size") or 200)))
+    batch_size = max(1, min(SORT_BATCH_SIZE, int(body.get("batch_size") or SORT_BATCH_SIZE)))
     # 纯排序时能提前算出移动次数；带增删的话要等重读之后才知道
     planned_ops = 0 if (deletions or additions) else len(build_move_ops(original, target))
 
@@ -2309,14 +2310,19 @@ def api_sort_apply(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, Any
                     break
                 try:
                     actual = applier._fetch_keys(media_id)
-                except Exception:
-                    actual = None
+                except Exception as exc:
+                    hub.log(f"线上顺序复核读取失败：{friendly_error(exc)}", "warn")
+                    break
                 if actual == target and len(actual) == len(set(actual)):
                     matches += 1
                     if matches >= 2:
                         verified = True
                         break
                 else:
+                    first_diff = next((i for i, (seen, wanted) in enumerate(zip(actual, target), 1)
+                                       if seen != wanted), min(len(actual), len(target)) + 1)
+                    hub.log(f"复核第 {attempt + 1} 次：线上 {len(actual)} 条，预期 {len(target)} 条，"
+                            f"从第 {first_diff} 位开始有差异。", "warn")
                     matches = 0
             if not verified:
                 return {"ok": False, "reason": "unverified", "message": "写入已结束，但暂时无法确认线上顺序。请稍后刷新核对；本地草稿保留。"}
@@ -2648,7 +2654,7 @@ def api_sort_rollback(body: Dict[str, Any], query: Dict[str, Any]) -> Dict[str, 
                            "created_at": datetime.now().isoformat(timespec="seconds")}, out, ensure_ascii=False)
         except OSError:
             return {"ok": False, "reason": "pending_review", "message": "无法创建待核对记录，未执行回滚。"}
-        applier = SortApplier(CTX.client, hub.emit, batch_size=200)
+        applier = SortApplier(CTX.client, hub.emit)
         hub.attach(applier)
         try:
             with CTX.client.no_write_retries():

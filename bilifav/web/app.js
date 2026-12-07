@@ -1348,7 +1348,13 @@
       // 刚恢复的就是磁盘上那份状态，不再重复序列化并写回整份历史。
       draftSignature = currentDraftSignature();
       draftSavedSignature = draftSignature;
-      renderSortChips(); renderSortList(); updateSortStats(); renderFavList();
+      renderSortChips();
+      if (useVisible && S.sort.folder.count_mismatch && !S.sort.editing && !sortWriteBusy()) {
+        setSortMode(true);
+      } else {
+        renderSortList(); updateSortStats();
+      }
+      renderFavList();
       if (fresh) showCacheHint(cached.age || 0, false);
       if (S.sort.folder.count_mismatch) {
         const notice = document.createElement('p');
@@ -3444,7 +3450,7 @@ av12345"></textarea>
           <span class="cnum">${i + 1}</span>
           ${it.invalid ? '<span class="ban"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.6" stroke-linecap="round"><use href="#i-ban"/></svg></span>' : ''}
           ${cact}
-          ${it.cover ? `<img loading="lazy" referrerpolicy="no-referrer" src="${esc(httpsify(it.cover))}" alt="">` : '<span class="ph">🎬</span>'}
+          ${it.cover ? `<img draggable="false" loading="lazy" referrerpolicy="no-referrer" src="${esc(httpsify(it.cover))}" alt="">` : '<span class="ph">🎬</span>'}
           <span class="dur" title="${esc(partBadgeHtml(k) ? '时长按已保存的分 P 选择统计；右键卡片可修改' : '右键卡片可按分 P 统计时长')}">${cardDurationHtml(k, it)}</span>
           ${bar}
         </div>
@@ -3816,9 +3822,13 @@ av12345"></textarea>
     let card = e.target.closest && e.target.closest('.card');
     if (!card || !sortGrid.contains(card)) return;
     // 还在读完整列表，不能基于旧缓存或未核实的数据计算落点
-    if (S.sort.loading) { e.preventDefault(); return; }
     if (downInCact || (e.target.closest && e.target.closest('.cact'))) {
       e.preventDefault();
+      return;
+    }
+    if (S.sort.loading || sortWriteBusy()) {
+      e.preventDefault();
+      toast(S.sort.loading ? '列表还不能编辑，请先完成读取或确认按已读清单整理' : '写入任务完成后再拖动卡片', 'warn');
       return;
     }
     // 预览模式：短拖不给动；按住够久了就允许拖
@@ -3924,16 +3934,19 @@ av12345"></textarea>
     clearDragMarks();
     dropLine.style.display = 'none';
     dragState.lastKey = '';
-    if (!res) return;
-    // 一般情况走同步这条路，拖拽手感不受影响；
-    // 只有落点压在锁定的那一页上，才需要先问一句要不要解锁。
-    const page = landPage(res);
-    if (page && S.sort.locked.has(page)) {
-      const folder = currentFolderId();
-      askUnlockForPage(page, block.length).then((ok) => { if (ok && currentFolderId() === folder) applyBlockDrop(block, res); });
-      return;
+    try {
+      if (!res) return;
+      const page = landPage(res);
+      if (page && S.sort.locked.has(page)) {
+        const folder = currentFolderId();
+        askUnlockForPage(page, block.length).then((ok) => { if (ok && currentFolderId() === folder) applyBlockDrop(block, res); });
+        return;
+      }
+      applyBlockDrop(block, res);
+    } finally {
+      // 换位或重绘可能移除拖动源，浏览器的 dragend 届时无法冒泡到列表。
+      endCardDrag();
     }
-    applyBlockDrop(block, res);
   });
 
   /** 这次落点会落在第几页（没开分页就返回 0） */
@@ -3953,9 +3966,11 @@ av12345"></textarea>
     return Math.floor(land / size) + 1;
   }
 
-  sortGrid.addEventListener('dragend', endCardDrag);
+  document.addEventListener('dragend', endCardDrag);
+  window.addEventListener('blur', endCardDrag);
 
   function endCardDrag() {
+    if (!dragState?.key) return;
     stopBoxAutoScroll();
     // 卡片松手了，不管落在哪都把页目录上的高亮收掉
     if (typeof clearCardHover === 'function') clearCardHover();
@@ -4125,11 +4140,10 @@ av12345"></textarea>
     if (!dragState || !dragState.key || !dragState.scrollDir) return;
     const before = sortGrid.scrollTop;
     sortGrid.scrollTop = before + dragState.scrollDir * (dragState.edgeDist < 24 ? 22 : 11);
-    if (sortGrid.scrollTop !== before) {
-      // 内容滚上去了、鼠标没动 —— 得按新位置自己重算一次落点
-      if (sortVirtual) renderVirtualWindow();
-      paintDropAt(dragState.lastX, dragState.lastY);
-    }
+    if (sortGrid.scrollTop === before) return;
+    // 内容滚上去了、鼠标没动 —— 得按新位置自己重算一次落点
+    if (sortVirtual) renderVirtualWindow();
+    paintDropAt(dragState.lastX, dragState.lastY);
     scrollRaf = requestAnimationFrame(autoScrollStep);
   }
 
@@ -4145,43 +4159,23 @@ av12345"></textarea>
   }
 
   /* -------- 移动次数计算（跟后端同一套算法） -------- */
-  function buildMoveOps(original, target) {
-    const cur = original.slice();
-    const ops = [];
-    for (let i = 0; i < target.length; i++) {
-      const want = target[i];
-      if (i >= cur.length) break;
-      if (cur[i] === want) continue;
-      const j = cur.indexOf(want, i);
-      if (j < 0) continue;
-      ops.push([i > 0 ? cur[i - 1] : null, want]);
-      cur.splice(j, 1);
-      cur.splice(i, 0, want);
-    }
-    return ops;
-  }
-
-  // 与 buildMoveOps 的贪心过程完全同义，只计数，不反复搜索、搬动大数组。
-  // 提交时仍使用原来的操作生成器；这里仅加速界面的统计。
   function countMoveOps(original, target) {
-    const n = original.length;
-    if (target.length !== n) return buildMoveOps(original, target).length;
-    const positions = new Map(original.map((key, i) => [key, i]));
-    if (positions.size !== n) return buildMoveOps(original, target).length;
-    const prev = new Int32Array(n), next = new Int32Array(n), used = new Uint8Array(n);
-    for (let i = 0; i < n; i++) { prev[i] = i - 1; next[i] = i + 1; }
-    let head = 0, moved = 0;
-    for (const key of target) {
-      const i = positions.get(key);
-      if (i === undefined || used[i]) return buildMoveOps(original, target).length;
-      used[i] = 1;
-      if (i !== head) moved += 1;
-      const left = prev[i], right = next[i];
-      if (left < 0) head = right;
-      else next[left] = right;
-      if (right < n) prev[right] = left;
+    const positions = new Map(original.map((key, index) => [key, index]));
+    const tails = [];
+    let count = 0;
+    for (const key of new Set(target)) {
+      const rank = positions.get(key);
+      if (rank === undefined) continue;
+      count += 1;
+      let left = 0, right = tails.length;
+      while (left < right) {
+        const mid = Math.floor((left + right) / 2);
+        if (tails[mid] < rank) left = mid + 1;
+        else right = mid;
+      }
+      tails[left] = rank;
     }
-    return moved;
+    return count - tails.length;
   }
 
   function updateSortStats() {
@@ -4333,11 +4327,11 @@ av12345"></textarea>
     const additions = (S.sort.extra || []).filter(it => !S.sort.deleted.has(it.key)).map((it) => ({
       key: it.key, avid: it.avid, type: it.type, bvid: it.bvid, title: it.title,
     }));
-    const ops = (deletions.length || additions.length)
+    const moves = (deletions.length || additions.length)
       ? null
-      : buildMoveOps(S.sort.original, target);
+      : countMoveOps(S.sort.original, target);
 
-    if (!deletions.length && !additions.length && (!ops || !ops.length)) {
+    if (!deletions.length && !additions.length && !moves) {
       toast('什么都没改呀，不用提交', 'warn');
       return;
     }
@@ -4345,8 +4339,8 @@ av12345"></textarea>
     const lines = [];
     if (deletions.length) lines.push(`从收藏夹里<b>删掉 ${deletions.length} 条</b>`);
     if (additions.length) lines.push(`<b>添加 ${additions.length} 条</b>新视频`);
-    if (ops && ops.length) lines.push(`执行 <b>${ops.length}</b> 次移动`);
-    else if (!ops) lines.push('然后把整体顺序排成你看到的样子');
+    if (moves) lines.push(`执行 <b>${moves}</b> 次移动`);
+    else if (moves === null) lines.push('然后把整体顺序排成你看到的样子');
 
     const ok = await confirmBox(
       '确认提交这些改动？',
@@ -4368,7 +4362,6 @@ av12345"></textarea>
         baseline_cached: !!S.sort.fromCache,
         deletions,
         additions,
-        batch_size: 200,
       });
       toast('开始提交了，右上角「任务」里能看进度～', 'ok');
       // 草稿在任务成功或实际写入后才清除；校验拒绝时仍保留全部本地改动。
@@ -4424,18 +4417,30 @@ av12345"></textarea>
     paused: ['已暂停', 'warn'],
     done: ['已完成', 'ok'],
     failed: ['出错了', 'err'],
+    unverified: ['已提交，待核对', 'warn'],
     cancelled: ['已停止', 'warn'],
   };
 
+  function taskNeedsVerification(data) {
+    return data.state === 'failed' && data.kind === 'sort' && data.result?.reason === 'unverified';
+  }
+
+  function taskStatusLabel(data) {
+    return STATE_TEXT[taskNeedsVerification(data) ? 'unverified' : data.state] || ['未知', ''];
+  }
+
   function renderTaskStatus(data) {
     S.task.state = data.state;
-    const [text, cls] = STATE_TEXT[data.state] || ['未知', ''];
+    const [text, cls] = taskStatusLabel(data);
     $('#task-state-tag').textContent = text;
     $('#task-state-tag').className = 'tag ' + cls;
     renderServerTaskVisibility(data);
     $('#nav-task-badge').textContent = text;
     $('#nav-task-badge').className = 'dotred' + (data.busy ? '' : ' idle');
     $('#task-title').textContent = data.label || '没有任务在跑';
+    const resultNote = $('#task-result-message');
+    resultNote.textContent = taskNeedsVerification(data) ? data.result.message || '' : '';
+    resultNote.classList.toggle('hidden', !resultNote.textContent);
     if (!taskPop.classList.contains('show')) return;
 
     const extra = data.extra || {};
@@ -4569,7 +4574,7 @@ av12345"></textarea>
             loadSortFolder(mid, true);
           }
         } else if (r.reason && r.reason !== 'noop') {
-          toast(r.message || '任务没能跑完', 'err', 7000);
+          toast(r.message || '任务没能跑完', taskNeedsVerification(data) ? 'warn' : 'err', 7000);
           // Keep the target and saved draft available for export and comparison.
         }
       }
@@ -4596,7 +4601,7 @@ av12345"></textarea>
         </div>`;
       return;
     }
-    const [text, cls] = STATE_TEXT[data.state] || ['未知', ''];
+    const [text, cls] = taskStatusLabel(data);
     const st = data.extra?.stats || {};
     const pct = data.kind === 'copy' && st.total
       ? Math.min(100, Math.round(((st.done + st.duplicate + st.invalid + st.failed) / st.total) * 100))
@@ -5030,6 +5035,7 @@ av12345"></textarea>
       const name = item ? (item.querySelector('b') ? item.querySelector('b').textContent.trim() : '') : '';
       const keys = (dragState.block || []).slice();
       clearCardOverFav();
+      endCardDrag();
       if (!toId) return;
       if (toId === currentFolderId()) {
         toast('这就是当前收藏夹', 'info', 3000);

@@ -21,16 +21,8 @@
 用户在界面上拖来拖去，最终只是得到一个新顺序（target）。我们要把它翻译成
 一串移动操作，让服务端照着做一遍，最后得到同样的顺序。
 
-算法（模拟插入排序，保证前 i 个位置逐步就位）：
-
-    cur = 原顺序
-    对 i = 0 .. n-1:
-        如果 cur[i] 已经是 target[i]，跳过
-        否则把 target[i] 从它现在的位置挪到 i 上，
-        操作数 +1，并同步更新 cur
-
-每一步都让"前 i 个位置"与目标一致，归纳下去最终整体一致。
-最坏情况要 n-1 次操作（比如整体反转），但这是接口语义决定的下限。
+保留相对顺序不变的最长子序列，只移动其它条目。比如把首条视频移到末尾，
+只提交这一条的移动。整体反转仍需要 n-1 次移动。
 
 ===== 为什么还要分批 =====
 
@@ -40,6 +32,7 @@
 from __future__ import annotations
 
 import threading
+from bisect import bisect_left
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .api import BiliClient, BiliError, Cancelled, NotLoggedInError, RiskControlError
@@ -48,6 +41,7 @@ from .util import DUP, FATAL, INVALID, classify_fav_error, parse_item_key
 
 # 空参照：挪到最前面
 FRONT = "0:0"
+SORT_BATCH_SIZE = 20
 
 
 # --------------------------------------------------------------------------
@@ -117,25 +111,34 @@ def build_move_ops(original: Sequence[str], target: Sequence[str]) -> List[Tuple
     返回 [(参照key 或 None, 被移动key), ...]，参照为 None 表示移到最前面。
     只移动真正需要动的条目；顺序没变时返回空列表。
     """
-    cur = [k for k in original]
+    positions = {key: index for index, key in enumerate(original)}
+    keys = list(dict.fromkeys(key for key in target if key in positions))
+    ranks: List[int] = []
+    tails: List[int] = []
+    previous = [-1] * len(keys)
+    # 记录每种长度的最小尾部下标，再沿 previous 找出保留的条目。
+    for index, key in enumerate(keys):
+        rank = positions[key]
+        length = bisect_left(ranks, rank)
+        if length:
+            previous[index] = tails[length - 1]
+        if length == len(ranks):
+            ranks.append(rank)
+            tails.append(index)
+        else:
+            ranks[length] = rank
+            tails[length] = index
+    keep = set()
+    index = tails[-1] if tails else -1
+    while index >= 0:
+        keep.add(keys[index])
+        index = previous[index]
     ops: List[Tuple[Optional[str], str]] = []
-
-    for index, want in enumerate(target):
-        if index >= len(cur):
-            break
-        if cur[index] == want:
-            continue
-        try:
-            # 前 index 个位置已经就位，所以 want 一定在 index 及其后面
-            where = cur.index(want, index)
-        except ValueError:
-            # target 里出现了 original 中不存在的条目，跳过它更安全
-            continue
-        before = cur[index - 1] if index > 0 else None
-        ops.append((before, want))
-        item = cur.pop(where)
-        cur.insert(index, item)
-
+    before = None
+    for key in keys:
+        if key not in keep:
+            ops.append((before, key))
+        before = key
     return ops
 
 
@@ -174,11 +177,11 @@ class SortApplier:
         self,
         client: BiliClient,
         emit: Callable[[Dict[str, Any]], None],
-        batch_size: int = 200,
+        batch_size: int = SORT_BATCH_SIZE,
     ):
         self.client = client
         self.emit = emit
-        self.batch_size = max(1, int(batch_size))
+        self.batch_size = max(1, min(SORT_BATCH_SIZE, int(batch_size)))
         self.stop_flag = threading.Event()
         # 提交前后的顺序快照，成功后交给上层写进 data/history/（给"回滚"用）
         self.before_keys: List[str] = []
@@ -210,8 +213,8 @@ class SortApplier:
 
         所以老老实实逐页拉，只把限速调松一点。
         """
-        with self.client.faster(0.5):
-            raws = self.client.fav_resource_all(media_id, order="mtime")
+        with self.client.faster(1.5):
+            raws = self.client.fav_resource_all(media_id, order="mtime", strict=True)
         return [item_key(raw) for raw in raws]
 
     def _do_deletions(self, media_id: int, deletions: Sequence[str]) -> Optional[Dict[str, Any]]:
@@ -441,6 +444,7 @@ class SortApplier:
         self._event("sort_start", ops=total_ops, batches=len(batches))
 
         done_ops = 0
+        expected = list(current)
         try:
             for index, batch in enumerate(batches, start=1):
                 if self.stop_flag.is_set():
@@ -479,6 +483,26 @@ class SortApplier:
                 )
                 self._event("sort_stage", stage="sort", done=done_ops, total=total_ops)
                 self._log(f"第 {index}/{len(batches)} 批已提交（累计 {done_ops}/{total_ops} 次移动）")
+                if index < len(batches):
+                    for before, moved in batch:
+                        expected.remove(moved)
+                        expected.insert(expected.index(before) + 1 if before else 0, moved)
+                    if self.stop_flag.wait(2):
+                        raise SortCancelled()
+                    try:
+                        confirmed = self._fetch_keys(media_id) == expected
+                        if not confirmed:
+                            if self.stop_flag.wait(3):
+                                raise SortCancelled()
+                            confirmed = self._fetch_keys(media_id) == expected
+                    except BiliError as exc:
+                        return {"ok": False, "reason": "unverified", "ops": done_ops,
+                                "batches": index,
+                                "message": f"第 {index} 批已提交，复核失败，已停止后续批次：{exc}"}
+                    if not confirmed:
+                        return {"ok": False, "reason": "unverified", "ops": done_ops,
+                                "batches": index,
+                                "message": f"第 {index} 批已提交，但线上顺序与预期不符，已停止后续批次。"}
 
         except SortCancelled:
             self._log(f"已中止，{done_ops}/{total_ops} 次移动已生效", "warn")

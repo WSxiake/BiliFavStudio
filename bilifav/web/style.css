@@ -1503,7 +1503,9 @@ body {
   /* 顶部多留一点：新追加的徽标挂在卡片外面，得让它露得出来 */
   padding: 12px 14px 14px 3px;
 }
-#sort-workspace { height: 100%; }
+#sort-workspace { height: 100%; display: flex; flex-direction: column; }
+#sort-workspace > .loading-hint { flex: none; }
+#sort-workspace > .grid { flex: 1; min-height: 0; height: auto; }
 #pager-now { width: 4.5em; text-align: center; color: inherit; font: inherit; background: var(--white); border: 1px solid var(--line); }
 .grid.virtual-grid { display: block; }
 .virtual-space { width: 1px; pointer-events: none; visibility: hidden; }

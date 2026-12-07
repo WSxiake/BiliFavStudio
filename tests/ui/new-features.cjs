@@ -3,8 +3,8 @@ const {chromium}=require('playwright'),root=path.resolve(__dirname,'../..');
 const srv=http.createServer((req,res)=>{try{const name=decodeURIComponent(new URL(req.url,'http://x').pathname).replace(/^\/static\//,'/bilifav/web/'),f=path.resolve(root,'.'+name);if(!f.startsWith(root+path.sep))return res.writeHead(403).end();let data=fs.readFileSync(f);if(f.endsWith(path.join('web','app.js')))data=Buffer.from(data.toString().replace('  boot();','  window.T={S,go,tutClose,tutOpen,tutGo};\n  boot();'));res.setHeader('Content-Type',({'.html':'text/html;charset=utf-8','.js':'text/javascript','.css':'text/css','.png':'image/png'})[path.extname(f)]||'application/octet-stream');res.end(data)}catch{res.writeHead(404).end()}});
 (async()=>{await new Promise(r=>srv.listen(0,'127.0.0.1',r));const browser=await chromium.launch({headless:true,...(process.env.BROWSER_EXECUTABLE?{executablePath:process.env.BROWSER_EXECUTABLE}:{})});try{
  const c=await browser.newContext();await c.addInitScript({path:path.join(__dirname,'fixture.cjs')});const p=await c.newPage(),errors=[];p.on('pageerror',e=>errors.push(e.message));await p.goto(`http://127.0.0.1:${srv.address().port}/bilifav/web/index.html`);await p.waitForFunction(()=>T.S.account&&T.S.folders.length);
- await p.evaluate(()=>{T.tutClose(false);document.querySelector('#welcome').style.display='none';const old=fetch,json=x=>new Response(JSON.stringify(x),{headers:{'Content-Type':'application/json'}});window.writeCalls=[];window.fetch=(url,opts={})=>{const u=String(url);if(u.includes('/api/update/check'))return Promise.resolve(json({ok:true,current:'1.15.0',version:'v1.16',available:true,can_install:true}));if(u.includes('/api/update/releases'))return Promise.resolve(json({ok:true,releases:[{version:'v1.16',available:true,can_install:true,current:false,downgrade:false,notes:'新的功能'},{version:'v1.1',available:false,can_install:true,current:false,downgrade:true,notes:'旧的功能'}]}));if(u.includes('/api/import/sources?kind=later'))return Promise.resolve(json({ok:true,total:2,items:[{avid:10,title:'猫猫',upper:'小明',duration:30},{avid:11,title:'狗狗',upper:'小红',duration:60}]}));if(u.includes('/api/up/search'))return Promise.resolve(json({ok:true,users:[{mid:123,name:'测试UP'}]}));if(u.includes('/api/up/folders'))return Promise.resolve(json({ok:true,folders:[]}));if(u.includes('/api/watchlater/remove')||u.includes('/api/copy/start')){writeCalls.push({url:u,body:JSON.parse(opts.body)});return Promise.resolve(json({ok:true}));}return old(url,opts);};});
- await p.evaluate(()=>document.querySelector('#update-check').click());await p.locator('#update-badge:not(.hidden)').waitFor();await p.locator('#version-updates').click();await p.locator('.release-row').first().waitFor();assert.equal(await p.locator('.release-row').count(),2);assert.ok((await p.locator('.release-list').textContent()).includes('新的功能'));await p.locator('input[value="v1.1"]').check();assert.equal(await p.locator('input[value="v1.1"]').isChecked(),true);await p.locator('#update-dismiss').click(); await p.locator('#modal-mask').waitFor({state:'hidden'}); await p.evaluate(()=>{document.querySelectorAll('#history-panel,#keys-panel,#data-panel,#about-panel').forEach(x=>x.classList.remove('open'));T.tutOpen('menu',true);for(let i=0;i<6;i++)T.tutGo(1);});assert.equal(await p.locator('#history-panel').evaluate(el=>el.classList.contains('open')),true);assert.equal(await p.locator('#tut-h').textContent(),'查看任务记录');for(const [id,title] of [['keys-panel','查看和修改快捷键'],['data-panel','查看本机数据'],['about-panel','关于与软件更新']]){await p.evaluate(()=>T.tutGo(1));assert.equal(await p.locator('#'+id).evaluate(el=>el.classList.contains('open')),true);assert.equal(await p.locator('#tut-h').textContent(),title);}await p.evaluate(()=>T.tutClose(false));for(const id of ['history-panel','keys-panel','data-panel','about-panel'])assert.equal(await p.locator('#'+id).evaluate(el=>el.classList.contains('open')),false); assert.equal(await p.locator('#top-version').textContent(),'v1.15');assert.equal(await p.locator('#about-panel .panel-expanded').isVisible(),false);await p.locator('#about-panel .panel-h').click();assert.equal(await p.locator('#about-panel .panel-expanded').isVisible(),true);
+ await p.evaluate(()=>{T.tutClose(false);document.querySelector('#welcome').style.display='none';const old=fetch,json=x=>new Response(JSON.stringify(x),{headers:{'Content-Type':'application/json'}});window.writeCalls=[];window.fetch=(url,opts={})=>{const u=String(url);if(u.includes('/api/update/check'))return Promise.resolve(json({ok:true,current:'1.16.0',version:'v1.17',available:true,can_install:true}));if(u.includes('/api/update/releases'))return Promise.resolve(json({ok:true,releases:[{version:'v1.17',available:true,can_install:true,current:false,downgrade:false,notes:'新的功能'},{version:'v1.1',available:false,can_install:true,current:false,downgrade:true,notes:'旧的功能'}]}));if(u.includes('/api/import/sources?kind=later'))return Promise.resolve(json({ok:true,total:2,items:[{avid:10,title:'猫猫',upper:'小明',duration:30},{avid:11,title:'狗狗',upper:'小红',duration:60}]}));if(u.includes('/api/up/search'))return Promise.resolve(json({ok:true,users:[{mid:123,name:'测试UP'}]}));if(u.includes('/api/up/folders'))return Promise.resolve(json({ok:true,folders:[]}));if(u.includes('/api/watchlater/remove')||u.includes('/api/copy/start')){writeCalls.push({url:u,body:JSON.parse(opts.body)});return Promise.resolve(json({ok:true}));}return old(url,opts);};});
+ await p.evaluate(()=>document.querySelector('#update-check').click());await p.locator('#update-badge:not(.hidden)').waitFor();await p.locator('#version-updates').click();await p.locator('.release-row').first().waitFor();assert.equal(await p.locator('.release-row').count(),2);assert.ok((await p.locator('.release-list').textContent()).includes('新的功能'));await p.locator('input[value="v1.1"]').check();assert.equal(await p.locator('input[value="v1.1"]').isChecked(),true);await p.locator('#update-dismiss').click(); await p.locator('#modal-mask').waitFor({state:'hidden'}); await p.evaluate(()=>{document.querySelectorAll('#history-panel,#keys-panel,#data-panel,#about-panel').forEach(x=>x.classList.remove('open'));T.tutOpen('menu',true);for(let i=0;i<6;i++)T.tutGo(1);});assert.equal(await p.locator('#history-panel').evaluate(el=>el.classList.contains('open')),true);assert.equal(await p.locator('#tut-h').textContent(),'查看任务记录');for(const [id,title] of [['keys-panel','查看和修改快捷键'],['data-panel','查看本机数据'],['about-panel','关于与软件更新']]){await p.evaluate(()=>T.tutGo(1));assert.equal(await p.locator('#'+id).evaluate(el=>el.classList.contains('open')),true);assert.equal(await p.locator('#tut-h').textContent(),title);}await p.evaluate(()=>T.tutClose(false));for(const id of ['history-panel','keys-panel','data-panel','about-panel'])assert.equal(await p.locator('#'+id).evaluate(el=>el.classList.contains('open')),false); assert.equal(await p.locator('#top-version').textContent(),'v1.16');assert.equal(await p.locator('#about-panel .panel-expanded').isVisible(),false);await p.locator('#about-panel .panel-h').click();assert.equal(await p.locator('#about-panel .panel-expanded').isVisible(),true);
  assert.equal(await p.locator('#update-notices').isChecked(), false);
  assert.equal(await p.locator('#update-badge').isVisible(), false);
  assert.equal(await p.locator('[data-toast="update-available"]').count(), 0);
@@ -68,13 +68,14 @@ const srv=http.createServer((req,res)=>{try{const name=decodeURIComponent(new UR
  assert.equal(await p.locator('#top-long-read').isVisible(), false);
  await p.evaluate(() => {
    T.S.folders[0].count = 10;
-   T.S.sort.pageSize = 1;
+   T.S.sort.pageSize = 20;
    const original = window.fetch;
    window.fetch = async (url, options) => {
      const path = new URL(url, location.href);
      if (path.pathname !== '/api/folder/items' || !path.searchParams.has('segment')) return original(url, options);
      const confirmed = path.searchParams.get('use_visible') === '1';
-     const items = [1, 2].map(id => ({key: id + ':2', avid: id, title: '测试视频 ' + id, duration: 60}));
+     const items = [1, 2, 3].map(id => ({key: id + ':2', avid: id, title: '测试视频 ' + id, duration: 60,
+       cover: '/static/favicon.png'}));
      return new Response(JSON.stringify({ok: true, partial: !confirmed, changed: !confirmed,
        can_use_visible: !confirmed, items, folder: {media_id: 9527, count: 10, count_mismatch: confirmed}}));
    };
@@ -83,14 +84,42 @@ const srv=http.createServer((req,res)=>{try{const name=decodeURIComponent(new UR
  await p.locator('[data-use-visible]').click();
  await p.locator('#modal-ok').click();
  await p.waitForFunction(() => T.S.sort.folder.count_mismatch && !T.S.sort.loading);
- assert.match(await p.locator('#sort-loading-hint').textContent(), /按已读 2 条整理/);
+ assert.match(await p.locator('#sort-loading-hint').textContent(), /按已读 3 条整理/);
+ assert.equal(await p.locator('#sort-mode-text').textContent(), '保存整理');
+ const first = p.locator('#sort-list .card[data-key="1:2"]');
+ const third = p.locator('#sort-list .card[data-key="3:2"]');
+ if (!await p.locator('#boxpanel.show').count()) await p.locator('#sort-boxes').click();
+ await first.locator('.thumb').dragTo(third, {timeout: 3500});
+ await p.waitForFunction(() => T.S.sort.order[0] === '3:2', null, {timeout: 2500});
+ assert.deepEqual(await p.evaluate(() => T.S.sort.order), ['3:2', '2:2', '1:2']);
+ await p.locator('#boxpanel-grid').waitFor();
+ await p.locator('#page-size-opts [data-size="custom"]').click();
+ await p.locator('#page-size-input').fill('1');
+ await p.locator('#page-size-apply').click();
+ await p.waitForFunction(() => T.S.sort.pageSize === 1);
  const pager = p.locator('#pager-now');
- await p.addStyleTag({content: '#sort-list { height: 50px; } #sort-list .card { min-height: 180px; }'});
+ await p.addStyleTag({content: '#sort-list { max-height: 50px; } #sort-list .card { min-height: 180px; }'});
  assert.ok(await p.locator('#sort-list').evaluate(el => { el.scrollTop = 100; return el.scrollTop; }));
  await pager.fill('2');
  await pager.press('Enter');
  assert.equal(await p.evaluate(() => T.S.sort.page), 2);
  assert.match(await p.locator('#sort-list .card').textContent(), /测试视频 2/);
  assert.equal(await p.locator('#sort-list').evaluate(el => el.scrollTop), 0);
+ await p.evaluate(() => {
+   const original = window.fetch;
+   window.sortTaskReason = 'unverified';
+   window.fetch = (url, options) => String(url).startsWith('/api/task/status?')
+     ? Promise.resolve(new Response(JSON.stringify({ok: true, state: 'failed', kind: 'sort',
+       label: '测试整理', busy: false, result: {ok: false, reason: sortTaskReason, message: '本地草稿保留。'}})))
+     : original(url, options);
+ });
+ await p.locator('#top-task').click();
+ await p.waitForFunction(() => document.querySelector('#task-state-tag').textContent === '已提交，待核对');
+ assert.equal(await p.locator('#task-result-message').textContent(), '本地草稿保留。');
+ await p.evaluate(() => { window.sortTaskReason = 'api'; });
+ await p.locator('#taskpop-close').click();
+ await p.locator('#top-task').click();
+ await p.waitForFunction(() => document.querySelector('#task-state-tag').textContent === '出错了');
+ assert.equal(await p.locator('#task-result-message').isVisible(), false);
  assert.deepEqual(errors,[]);console.log('PASS watch-later filter and selected removal; UP submissions source');
 }finally{await browser.close();srv.close();}})().catch(e=>{console.error(e);srv.close();process.exitCode=1});

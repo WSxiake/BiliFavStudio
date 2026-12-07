@@ -19,7 +19,7 @@ from release_assets import web_paths
 ROOT = Path(__file__).resolve().parents[1]
 APP = "BiliFav Studio"
 SOURCE = ROOT / "dist_new" / APP
-TAG = "v1.15"
+TAG = "v1.16"
 OUT = ROOT / "release" / TAG
 
 
@@ -51,7 +51,7 @@ def main() -> None:
         shutil.copyfile(file, target)
     shutil.copyfile(ROOT / "docs/使用教程.md", stage / "使用教程.md")
     (stage / "使用说明.txt").write_text(
-        "BiliFav Studio v1.15.0\n\n"
+        "BiliFav Studio v1.16.0\n\n"
         "免安装版：先完整解压，再双击 BiliFav Studio.exe。不要只取出 exe。\n"
         "安装版：运行安装程序，可选择安装位置和是否创建桌面快捷方式。\n"
         "详细说明见 使用教程.md。\n\n"
@@ -67,8 +67,8 @@ def main() -> None:
             raise SystemExit(f"桌面资源过期：{file}")
     if (stage / "data").exists():
         raise SystemExit("发布目录中不应含用户 data。")
-    portable = OUT / f"BiliFav-Studio-免安装-{TAG}.zip"
-    installer = OUT / f"BiliFav-Studio-安装包-{TAG}.exe"
+    portable = OUT / f"BiliFav-Studio-Portable-{TAG}.zip"
+    installer = OUT / f"BiliFav-Studio-Setup-{TAG}.exe"
     payload = work / "payload.zip"
     zip_tree(stage, portable, APP + "/")
     zip_tree(stage, payload)

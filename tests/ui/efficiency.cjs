@@ -48,6 +48,38 @@ const server=http.createServer((req,res)=>{try{const f=path.resolve(root,'.'+dec
  const landing=await p.evaluate(()=>{const grid=document.querySelector('#sort-list'),r=grid.getBoundingClientRect(),el=[...grid.querySelectorAll('.card')].find(el=>{const c=el.getBoundingClientRect();return el.dataset.key!=='v:0'&&c.top+c.height/2>r.top+56&&c.top+c.height/2<r.bottom-56}),c=el.getBoundingClientRect();return {x:c.left+c.width/2,y:c.top+c.height/2,key:el.dataset.key,index:T.S.sort.order.indexOf(el.dataset.key)}});
  await p.mouse.move(landing.x,landing.y,{steps:8});await p.mouse.move(landing.x+2,landing.y+1);await p.waitForFunction(key=>document.querySelector('#sort-list .card.swap-target')?.dataset.key===key,landing.key);await p.waitForTimeout(60);await p.mouse.up();await p.waitForTimeout(150);assert.equal(await p.evaluate(i=>T.S.sort.order[i],landing.index),'v:0');assert.equal(await p.evaluate(()=>T.S.sort.order[0]),landing.key);assert.equal(await p.evaluate(()=>T.drag?.key??null),null);await p.evaluate(()=>T.undoSort());assert.equal(await p.evaluate(()=>T.S.sort.order[0]),'v:0');
  console.log('PASS virtual list bounds, last item, full-result select/export, offscreen Shift range, filter and native scroll-drag/undo');
+ await p.evaluate(() => {
+   const s = T.S.sort, grid = document.querySelector('#sort-list');
+   window.fullGridFixture = {items: s.items, order: s.order, original: s.original, stack: s.stack, redo: s.redo};
+   s.items = s.items.slice(0, 120);
+   s.order = s.items.map(it => it.key);
+   s.original = s.order.slice();
+   s.stack = []; s.redo = [];
+   T.setMulti(true); s.picked.add('v:0'); s.picked.add('v:1');
+   T.renderSortList();
+   grid.scrollTop = 0;
+   const source = grid.querySelector('[data-key="v:0"]');
+   const box = grid.getBoundingClientRect();
+   const transfer = new DataTransfer();
+   source.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: transfer}));
+   window.dropAtEdge = () => {
+     const point = {clientX: box.left + box.width / 2, clientY: box.bottom - 15,
+       bubbles: true, cancelable: true, dataTransfer: transfer};
+     grid.dispatchEvent(new DragEvent('drop', point));
+     // The old card was removed during the drop, so its event can't reach the grid.
+     source.dispatchEvent(new DragEvent('dragend', {bubbles: true, dataTransfer: transfer}));
+     return {oldCardRemoved: !source.isConnected, scrollTop: grid.scrollTop};
+   };
+   grid.dispatchEvent(new DragEvent('dragover', {clientX: box.left + box.width / 2, clientY: box.bottom - 15,
+     bubbles: true, cancelable: true, dataTransfer: transfer}));
+ });
+ await p.waitForFunction(() => document.querySelector('#sort-list').scrollTop > 60);
+ const released = await p.evaluate(() => dropAtEdge());
+ assert.equal(released.oldCardRemoved, true);
+ await p.waitForTimeout(160);
+ assert.equal(await p.locator('#sort-list').evaluate(el => el.scrollTop), released.scrollTop);
+ assert.equal(await p.evaluate(() => T.drag?.key ?? null), null);
+ await p.evaluate(() => { Object.assign(T.S.sort, fullGridFixture); T.setMulti(false); T.renderSortList(); });
  // Directory node identity and lock updates.
  await p.evaluate(()=>{T.S.sort.pageSize=1;T.S.sort.page=1;T.renderSortList();T.toggleBoxPanel(true);window.firstPageNode=document.querySelector('#boxpanel-grid [data-boxpage="1"]');T.setPage(120);});assert.equal(await p.evaluate(()=>firstPageNode===document.querySelector('#boxpanel-grid [data-boxpage="1"]')),true);await p.evaluate(()=>{T.S.sort.locked.add(100);T.renderBoxPanel()});assert.equal(await p.locator('#boxpanel-grid [data-boxpage="100"]').evaluate(el=>el.classList.contains('locked')),true);assert.equal(await p.evaluate(()=>firstPageNode===document.querySelector('#boxpanel-grid [data-boxpage="1"]')),true);
  console.log('PASS directory page change preserves nodes; changed lock updates only its cell');
